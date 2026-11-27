@@ -1,0 +1,649 @@
+{
+  "$defs": {
+    "CommunityImportBundleIntegrity": {
+      "additionalProperties": false,
+      "description": "Integrity digests bound to a portable community import file.",
+      "properties": {
+        "specSha256": {
+          "title": "Specsha256",
+          "type": "string"
+        },
+        "manifestSha256": {
+          "title": "Manifestsha256",
+          "type": "string"
+        },
+        "bundleSha256": {
+          "title": "Bundlesha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "specSha256",
+        "manifestSha256",
+        "bundleSha256"
+      ],
+      "title": "CommunityImportBundleIntegrity",
+      "type": "object"
+    },
+    "ContentStage": {
+      "additionalProperties": false,
+      "description": "Chapter content extraction stage.",
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/FieldRule"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FieldRule"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "body"
+      ],
+      "title": "ContentStage",
+      "type": "object"
+    },
+    "DetailStage": {
+      "additionalProperties": false,
+      "description": "Book detail page extraction stage.",
+      "properties": {
+        "title": {
+          "$ref": "#/$defs/FieldRule"
+        },
+        "author": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FieldRule"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "description": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FieldRule"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "coverUrl": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FieldRule"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "tocUrl": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FieldRule"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "title"
+      ],
+      "title": "DetailStage",
+      "type": "object"
+    },
+    "FieldRule": {
+      "additionalProperties": false,
+      "description": "Single declarative CSS extraction rule for a scalar or item-relative field.",
+      "properties": {
+        "selector": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "CSS selector within the v1 subset. Required unless scope is 'self'.",
+          "title": "Selector"
+        },
+        "extract": {
+          "description": "Whether to extract normalized text or an element attribute.",
+          "enum": [
+            "text",
+            "attr"
+          ],
+          "title": "Extract",
+          "type": "string"
+        },
+        "attr": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "HTML attribute name when extract is 'attr'.",
+          "title": "Attr"
+        },
+        "scope": {
+          "default": "document",
+          "description": "Extraction root: whole page ('document'), list item ('item'), or item itself ('self').",
+          "enum": [
+            "document",
+            "item",
+            "self"
+          ],
+          "title": "Scope",
+          "type": "string"
+        }
+      },
+      "required": [
+        "extract"
+      ],
+      "title": "FieldRule",
+      "type": "object"
+    },
+    "PublicStageEvidence": {
+      "additionalProperties": false,
+      "description": "Sanitized per-stage test summary safe for public community publication.",
+      "properties": {
+        "ok": {
+          "const": true,
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "matchCount": {
+          "minimum": 1,
+          "title": "Matchcount",
+          "type": "integer"
+        },
+        "sampleSha256": {
+          "title": "Samplesha256",
+          "type": "string"
+        },
+        "sampleByteSize": {
+          "minimum": 1,
+          "title": "Samplebytesize",
+          "type": "integer"
+        },
+        "inputKind": {
+          "enum": [
+            "manual",
+            "http",
+            "playwright",
+            "controlled-fixture"
+          ],
+          "title": "Inputkind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "matchCount",
+        "sampleSha256",
+        "sampleByteSize",
+        "inputKind"
+      ],
+      "title": "PublicStageEvidence",
+      "type": "object"
+    },
+    "PublicTestEvidence": {
+      "additionalProperties": false,
+      "description": "Sanitized 4-stage chain test evidence bound to a specific SourceSpec digest.",
+      "properties": {
+        "evidenceType": {
+          "enum": [
+            "controlled-fixture",
+            "local-verified"
+          ],
+          "title": "Evidencetype",
+          "type": "string"
+        },
+        "verifiedAt": {
+          "title": "Verifiedat",
+          "type": "string"
+        },
+        "sourceVersionNumber": {
+          "minimum": 1,
+          "title": "Sourceversionnumber",
+          "type": "integer"
+        },
+        "allStagesPassed": {
+          "default": true,
+          "title": "Allstagespassed",
+          "type": "boolean"
+        },
+        "stages": {
+          "additionalProperties": {
+            "$ref": "#/$defs/PublicStageEvidence"
+          },
+          "propertyNames": {
+            "enum": [
+              "search",
+              "detail",
+              "toc",
+              "content"
+            ]
+          },
+          "title": "Stages",
+          "type": "object"
+        },
+        "assertionTypes": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "Assertiontypes",
+          "type": "array"
+        },
+        "samplesFingerprint": {
+          "title": "Samplesfingerprint",
+          "type": "string"
+        },
+        "specSha256": {
+          "title": "Specsha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "evidenceType",
+        "verifiedAt",
+        "sourceVersionNumber",
+        "stages",
+        "samplesFingerprint",
+        "specSha256"
+      ],
+      "title": "PublicTestEvidence",
+      "type": "object"
+    },
+    "SearchStage": {
+      "additionalProperties": false,
+      "description": "Novel search page extraction stage (GET + UTF-8).",
+      "properties": {
+        "method": {
+          "const": "GET",
+          "default": "GET",
+          "title": "Method",
+          "type": "string"
+        },
+        "charset": {
+          "const": "utf-8",
+          "default": "utf-8",
+          "title": "Charset",
+          "type": "string"
+        },
+        "urlTemplate": {
+          "maxLength": 512,
+          "minLength": 1,
+          "title": "Urltemplate",
+          "type": "string"
+        },
+        "listSelector": {
+          "maxLength": 160,
+          "minLength": 1,
+          "title": "Listselector",
+          "type": "string"
+        },
+        "title": {
+          "$ref": "#/$defs/FieldRule"
+        },
+        "bookUrl": {
+          "$ref": "#/$defs/FieldRule"
+        },
+        "author": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FieldRule"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "urlTemplate",
+        "listSelector",
+        "title",
+        "bookUrl"
+      ],
+      "title": "SearchStage",
+      "type": "object"
+    },
+    "SourceSpec": {
+      "additionalProperties": false,
+      "description": "Unified BookSource Studio SourceSpec v1 for declarative novel rules.",
+      "properties": {
+        "schemaVersion": {
+          "const": 1,
+          "default": 1,
+          "title": "Schemaversion",
+          "type": "integer"
+        },
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "const": "novel",
+          "default": "novel",
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 120,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "baseUrl": {
+          "maxLength": 256,
+          "minLength": 8,
+          "title": "Baseurl",
+          "type": "string"
+        },
+        "search": {
+          "$ref": "#/$defs/SearchStage"
+        },
+        "detail": {
+          "$ref": "#/$defs/DetailStage"
+        },
+        "toc": {
+          "$ref": "#/$defs/TocStage"
+        },
+        "content": {
+          "$ref": "#/$defs/ContentStage"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "baseUrl",
+        "search",
+        "detail",
+        "toc",
+        "content"
+      ],
+      "title": "SourceSpec",
+      "type": "object"
+    },
+    "SubmissionManifest": {
+      "additionalProperties": false,
+      "description": "Public submission manifest contract (`community/submissions/<id>/r<rev>/manifest.json`).",
+      "properties": {
+        "manifestVersion": {
+          "const": 1,
+          "default": 1,
+          "title": "Manifestversion",
+          "type": "integer"
+        },
+        "id": {
+          "maxLength": 64,
+          "minLength": 3,
+          "title": "Id",
+          "type": "string"
+        },
+        "revision": {
+          "minimum": 1,
+          "title": "Revision",
+          "type": "integer"
+        },
+        "kind": {
+          "const": "novel",
+          "default": "novel",
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 120,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "contributor": {
+          "maxLength": 80,
+          "minLength": 1,
+          "title": "Contributor",
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/SubmissionOrigin"
+        },
+        "license": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "License",
+          "type": "string"
+        },
+        "changeSummary": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Changesummary",
+          "type": "string"
+        },
+        "specSha256": {
+          "title": "Specsha256",
+          "type": "string"
+        },
+        "targets": {
+          "items": {
+            "$ref": "#/$defs/SubmissionTarget"
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "title": "Targets",
+          "type": "array"
+        },
+        "testEvidence": {
+          "$ref": "#/$defs/PublicTestEvidence"
+        }
+      },
+      "required": [
+        "id",
+        "revision",
+        "name",
+        "contributor",
+        "source",
+        "license",
+        "changeSummary",
+        "specSha256",
+        "targets",
+        "testEvidence"
+      ],
+      "title": "SubmissionManifest",
+      "type": "object"
+    },
+    "SubmissionOrigin": {
+      "additionalProperties": false,
+      "description": "Public provenance metadata for a submitted SourceSpec.",
+      "properties": {
+        "siteName": {
+          "maxLength": 120,
+          "minLength": 1,
+          "title": "Sitename",
+          "type": "string"
+        },
+        "baseUrl": {
+          "maxLength": 256,
+          "minLength": 8,
+          "title": "Baseurl",
+          "type": "string"
+        },
+        "originType": {
+          "default": "controlled-fixture",
+          "enum": [
+            "controlled-fixture",
+            "public-site"
+          ],
+          "title": "Origintype",
+          "type": "string"
+        },
+        "sourceSpecId": {
+          "format": "uuid",
+          "title": "Sourcespecid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "siteName",
+        "baseUrl",
+        "sourceSpecId"
+      ],
+      "title": "SubmissionOrigin",
+      "type": "object"
+    },
+    "SubmissionTarget": {
+      "additionalProperties": false,
+      "description": "Declared reader adapter target and evidence classification.",
+      "properties": {
+        "adapterId": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Adapterid",
+          "type": "string"
+        },
+        "targetVersion": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Targetversion",
+          "type": "string"
+        },
+        "compatibilityStatus": {
+          "enum": [
+            "fixture-verified",
+            "device-verified",
+            "unverified-on-device"
+          ],
+          "title": "Compatibilitystatus",
+          "type": "string"
+        },
+        "evidenceType": {
+          "enum": [
+            "controlled-fixture",
+            "local-mock",
+            "real-reader"
+          ],
+          "title": "Evidencetype",
+          "type": "string"
+        },
+        "notes": {
+          "anyOf": [
+            {
+              "maxLength": 300,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Notes"
+        }
+      },
+      "required": [
+        "adapterId",
+        "targetVersion",
+        "compatibilityStatus",
+        "evidenceType"
+      ],
+      "title": "SubmissionTarget",
+      "type": "object"
+    },
+    "TocStage": {
+      "additionalProperties": false,
+      "description": "Table of contents extraction stage.",
+      "properties": {
+        "listSelector": {
+          "maxLength": 160,
+          "minLength": 1,
+          "title": "Listselector",
+          "type": "string"
+        },
+        "title": {
+          "$ref": "#/$defs/FieldRule"
+        },
+        "chapterUrl": {
+          "$ref": "#/$defs/FieldRule"
+        }
+      },
+      "required": [
+        "listSelector",
+        "title",
+        "chapterUrl"
+      ],
+      "title": "TocStage",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Portable community import bundle downloaded from static Pages for local workbench import.",
+  "properties": {
+    "bundleVersion": {
+      "const": 1,
+      "default": 1,
+      "title": "Bundleversion",
+      "type": "integer"
+    },
+    "kind": {
+      "const": "booksource-community-import",
+      "default": "booksource-community-import",
+      "title": "Kind",
+      "type": "string"
+    },
+    "entryId": {
+      "maxLength": 64,
+      "minLength": 3,
+      "title": "Entryid",
+      "type": "string"
+    },
+    "revision": {
+      "minimum": 1,
+      "title": "Revision",
+      "type": "integer"
+    },
+    "manifest": {
+      "$ref": "#/$defs/SubmissionManifest"
+    },
+    "source": {
+      "$ref": "#/$defs/SourceSpec"
+    },
+    "integrity": {
+      "$ref": "#/$defs/CommunityImportBundleIntegrity"
+    }
+  },
+  "required": [
+    "entryId",
+    "revision",
+    "manifest",
+    "source",
+    "integrity"
+  ],
+  "title": "CommunityImportBundle",
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://booksource-studio.local/schemas/community_import_bundle.v1.schema.json"
+}

@@ -1,0 +1,35 @@
+{
+  "entries": [
+    {
+      "id": "fixture-novel-same-page",
+      "maxRevision": 1,
+      "revisions": [
+        {
+          "manifestSha256": "7a94bf69af7546f7a127709623de9526815ec2c2ca3ce600de398266100c6747",
+          "revision": 1,
+          "sourceSpecId": "22222222-3333-4444-8555-666666666666",
+          "specSha256": "868683c305d58852d86ad8958c83f0fd6cbd5760fc7dc2fced45f57eb4020c84",
+          "verifiedAt": "2026-11-26T00:00:00Z"
+        }
+      ],
+      "takedownLastRevision": null
+    },
+    {
+      "id": "fixture-novel-site",
+      "maxRevision": 1,
+      "revisions": [
+        {
+          "manifestSha256": "317861731d581bfb704cb86014ca0c6e83cfdb0ff83a24a8c0c01f86777ccc96",
+          "revision": 1,
+          "sourceSpecId": "11111111-2222-4333-8444-555555555555",
+          "specSha256": "f34df1a7bea94713afd6d3fea9157ea5f949d9ec364b46cbae27ad23e454ea90",
+          "verifiedAt": "2026-11-26T00:00:00Z"
+        }
+      ],
+      "takedownLastRevision": null
+    }
+  ],
+  "stateSha256": "5689015a7ae744f5e250947f9b9cea82d7b3717163555d96b4441743c54de7b6",
+  "stateVersion": 1,
+  "takedowns": []
+}

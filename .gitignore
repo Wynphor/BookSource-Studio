@@ -1,0 +1,17 @@
+.venv/
+node_modules/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.py[cod]
+*.log
+.env
+.env.*
+!.env.example
+/data/
+/apps/local-engine/data/
+/apps/cloud-api/data/
+/apps/web/dist/
+/apps/web/dist-subpath/
+/tests/artifacts/

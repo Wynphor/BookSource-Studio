@@ -1,0 +1,20 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: booksource-cloud-postgres
+    environment:
+      POSTGRES_USER: ${BSS_CLOUD_PG_USER:-bss_cloud}
+      POSTGRES_PASSWORD: ${BSS_CLOUD_PG_PASSWORD:-bss_cloud_dev_pw}
+      POSTGRES_DB: ${BSS_CLOUD_PG_DB:-bss_cloud}
+    ports:
+      - "127.0.0.1:${BSS_CLOUD_PG_PORT:-54329}:5432"
+    volumes:
+      - bss_cloud_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${BSS_CLOUD_PG_USER:-bss_cloud} -d ${BSS_CLOUD_PG_DB:-bss_cloud}"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  bss_cloud_pgdata:

@@ -1,0 +1,160 @@
+{
+  "$defs": {
+    "CommunityHistoryEntry": {
+      "additionalProperties": false,
+      "description": "Accepted revision ledger and takedown cutoff for a community entry.",
+      "properties": {
+        "id": {
+          "maxLength": 64,
+          "minLength": 3,
+          "title": "Id",
+          "type": "string"
+        },
+        "maxRevision": {
+          "minimum": 1,
+          "title": "Maxrevision",
+          "type": "integer"
+        },
+        "takedownLastRevision": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Takedownlastrevision"
+        },
+        "revisions": {
+          "items": {
+            "$ref": "#/$defs/CommunityHistoryRevision"
+          },
+          "minItems": 1,
+          "title": "Revisions",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "maxRevision",
+        "revisions"
+      ],
+      "title": "CommunityHistoryEntry",
+      "type": "object"
+    },
+    "CommunityHistoryRevision": {
+      "additionalProperties": false,
+      "description": "Permanent historical digest record for an accepted revision (retained even after takedown/deletion).",
+      "properties": {
+        "revision": {
+          "minimum": 1,
+          "title": "Revision",
+          "type": "integer"
+        },
+        "specSha256": {
+          "title": "Specsha256",
+          "type": "string"
+        },
+        "manifestSha256": {
+          "title": "Manifestsha256",
+          "type": "string"
+        },
+        "sourceSpecId": {
+          "title": "Sourcespecid",
+          "type": "string"
+        },
+        "verifiedAt": {
+          "title": "Verifiedat",
+          "type": "string"
+        }
+      },
+      "required": [
+        "revision",
+        "specSha256",
+        "manifestSha256",
+        "sourceSpecId",
+        "verifiedAt"
+      ],
+      "title": "CommunityHistoryRevision",
+      "type": "object"
+    },
+    "TakedownRecord": {
+      "additionalProperties": false,
+      "description": "Record of a delisted community entry (`community/takedowns.json`).",
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "lastRevision": {
+          "minimum": 1,
+          "title": "Lastrevision",
+          "type": "integer"
+        },
+        "reason": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        },
+        "reference": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Reference",
+          "type": "string"
+        },
+        "delistedAt": {
+          "title": "Delistedat",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "lastRevision",
+        "reason",
+        "reference",
+        "delistedAt"
+      ],
+      "title": "TakedownRecord",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Trusted persistent accepted-history state (`community/state.json`) stored on the protected branch.",
+  "properties": {
+    "stateVersion": {
+      "const": 1,
+      "default": 1,
+      "title": "Stateversion",
+      "type": "integer"
+    },
+    "stateSha256": {
+      "title": "Statesha256",
+      "type": "string"
+    },
+    "entries": {
+      "items": {
+        "$ref": "#/$defs/CommunityHistoryEntry"
+      },
+      "title": "Entries",
+      "type": "array"
+    },
+    "takedowns": {
+      "items": {
+        "$ref": "#/$defs/TakedownRecord"
+      },
+      "title": "Takedowns",
+      "type": "array"
+    }
+  },
+  "required": [
+    "stateSha256"
+  ],
+  "title": "CommunityAcceptedState",
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://booksource-studio.local/schemas/community_state.v1.schema.json"
+}

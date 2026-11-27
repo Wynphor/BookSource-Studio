@@ -1,0 +1,67 @@
+{
+  "changeSummary": "受控四段小说站点夹具规则（GET + UTF-8 + CSS v1，独立目录页）",
+  "contributor": "booksource-studio-maintainers",
+  "id": "fixture-novel-site",
+  "kind": "novel",
+  "license": "MIT",
+  "manifestVersion": 1,
+  "name": "示例小说站（受控夹具）",
+  "revision": 1,
+  "source": {
+    "baseUrl": "https://fixture.example.test",
+    "originType": "controlled-fixture",
+    "siteName": "BookSource Studio 受控小说夹具站",
+    "sourceSpecId": "11111111-2222-4333-8444-555555555555"
+  },
+  "specSha256": "f34df1a7bea94713afd6d3fea9157ea5f949d9ec364b46cbae27ad23e454ea90",
+  "targets": [
+    {
+      "adapterId": "legado-3",
+      "compatibilityStatus": "fixture-verified",
+      "evidenceType": "controlled-fixture",
+      "notes": "通过仓库受控四段夹具联测与 Legado 3.26101819 导出校验；真实设备导入待用户环境复核。",
+      "targetVersion": "3.26101819"
+    }
+  ],
+  "testEvidence": {
+    "allStagesPassed": true,
+    "assertionTypes": [
+      "expectedBookTitle"
+    ],
+    "evidenceType": "controlled-fixture",
+    "samplesFingerprint": "7ad396b0caca1a33b2b4b209817cede55dc077153d0d2dab646edca989b82691",
+    "sourceVersionNumber": 1,
+    "specSha256": "f34df1a7bea94713afd6d3fea9157ea5f949d9ec364b46cbae27ad23e454ea90",
+    "stages": {
+      "content": {
+        "inputKind": "controlled-fixture",
+        "matchCount": 1,
+        "ok": true,
+        "sampleByteSize": 504,
+        "sampleSha256": "d088eb720459b19a50fe513bd9c57cbd299f24fc7a14b8b57879489c1984a31f"
+      },
+      "detail": {
+        "inputKind": "controlled-fixture",
+        "matchCount": 1,
+        "ok": true,
+        "sampleByteSize": 573,
+        "sampleSha256": "af6ed7f92d1b89056f4a07ff266e40281d19a7cdc9ecb8f0c3090c68569cccd3"
+      },
+      "search": {
+        "inputKind": "controlled-fixture",
+        "matchCount": 2,
+        "ok": true,
+        "sampleByteSize": 558,
+        "sampleSha256": "65f5c979479508fa4500ea7e0e69b40c8ed9dd7c28108ebfcac7701959eb3c39"
+      },
+      "toc": {
+        "inputKind": "controlled-fixture",
+        "matchCount": 2,
+        "ok": true,
+        "sampleByteSize": 372,
+        "sampleSha256": "bf6a4d799bb83fc51b94af1aac1ff8bd2fad26899795db1655987bedce3aa32b"
+      }
+    },
+    "verifiedAt": "2026-11-26T00:00:00Z"
+  }
+}

@@ -1,0 +1,150 @@
+{
+  "bundleVersion": 1,
+  "entryId": "fixture-novel-same-page",
+  "integrity": {
+    "bundleSha256": "2d7f5e2d6b51aadd8d496885f954bbcef7f7271f883cc93aa90709522cc70663",
+    "manifestSha256": "7a94bf69af7546f7a127709623de9526815ec2c2ca3ce600de398266100c6747",
+    "specSha256": "868683c305d58852d86ad8958c83f0fd6cbd5760fc7dc2fced45f57eb4020c84"
+  },
+  "kind": "booksource-community-import",
+  "manifest": {
+    "changeSummary": "受控同页详情与目录夹具规则（支持 Legado 3 与 Code Novel Reader 双格式导出）",
+    "contributor": "booksource-studio-maintainers",
+    "id": "fixture-novel-same-page",
+    "kind": "novel",
+    "license": "MIT",
+    "manifestVersion": 1,
+    "name": "同页详情目录示例站（受控夹具）",
+    "revision": 1,
+    "source": {
+      "baseUrl": "https://fixture.example.test",
+      "originType": "controlled-fixture",
+      "siteName": "BookSource Studio 受控同页夹具站",
+      "sourceSpecId": "22222222-3333-4444-8555-666666666666"
+    },
+    "specSha256": "868683c305d58852d86ad8958c83f0fd6cbd5760fc7dc2fced45f57eb4020c84",
+    "targets": [
+      {
+        "adapterId": "code-novel-reader",
+        "compatibilityStatus": "fixture-verified",
+        "evidenceType": "controlled-fixture",
+        "notes": "通过同页详情目录夹具四段联测与上游契约模拟器校验；VS Code 扩展实机待用户环境补验。",
+        "targetVersion": "0.7.4"
+      },
+      {
+        "adapterId": "legado-3",
+        "compatibilityStatus": "fixture-verified",
+        "evidenceType": "controlled-fixture",
+        "notes": "通过同页详情目录夹具四段联测与 Legado 3.26101819 导出校验；Android 实机待用户环境补验。",
+        "targetVersion": "3.26101819"
+      }
+    ],
+    "testEvidence": {
+      "allStagesPassed": true,
+      "assertionTypes": [
+        "expectedBookTitle"
+      ],
+      "evidenceType": "controlled-fixture",
+      "samplesFingerprint": "1258376f861bbb92107f89e4baf9b6d93a9493bdfe7b64c9184f0b38ea149930",
+      "sourceVersionNumber": 1,
+      "specSha256": "868683c305d58852d86ad8958c83f0fd6cbd5760fc7dc2fced45f57eb4020c84",
+      "stages": {
+        "content": {
+          "inputKind": "controlled-fixture",
+          "matchCount": 1,
+          "ok": true,
+          "sampleByteSize": 818,
+          "sampleSha256": "3ac5d7e31afb7b7a40fc08a7a13b7058345fb888fa4f0faeb87c72abf0859f79"
+        },
+        "detail": {
+          "inputKind": "controlled-fixture",
+          "matchCount": 1,
+          "ok": true,
+          "sampleByteSize": 665,
+          "sampleSha256": "2f66966793bbed6cee22e759df7fd178abd92fafa049be2eba42a21a117aa329"
+        },
+        "search": {
+          "inputKind": "controlled-fixture",
+          "matchCount": 1,
+          "ok": true,
+          "sampleByteSize": 382,
+          "sampleSha256": "20e9a877e31f2ff2b3435d52eb133735f74b47e797d3a0a3c42d38d5827faac8"
+        },
+        "toc": {
+          "inputKind": "controlled-fixture",
+          "matchCount": 2,
+          "ok": true,
+          "sampleByteSize": 665,
+          "sampleSha256": "2f66966793bbed6cee22e759df7fd178abd92fafa049be2eba42a21a117aa329"
+        }
+      },
+      "verifiedAt": "2026-11-26T00:00:00Z"
+    }
+  },
+  "revision": 1,
+  "source": {
+    "baseUrl": "https://fixture.example.test",
+    "content": {
+      "body": {
+        "extract": "text",
+        "scope": "document",
+        "selector": "#chapter-content"
+      },
+      "title": {
+        "extract": "text",
+        "scope": "document",
+        "selector": "#chapter .chapter-heading"
+      }
+    },
+    "detail": {
+      "author": {
+        "extract": "text",
+        "scope": "document",
+        "selector": "#book-detail .detail-author span"
+      },
+      "title": {
+        "extract": "text",
+        "scope": "document",
+        "selector": "#book-detail .detail-title"
+      }
+    },
+    "id": "22222222-3333-4444-8555-666666666666",
+    "kind": "novel",
+    "name": "同页详情目录示例站",
+    "schemaVersion": 1,
+    "search": {
+      "author": {
+        "extract": "text",
+        "scope": "item",
+        "selector": ".book-author"
+      },
+      "bookUrl": {
+        "attr": "href",
+        "extract": "attr",
+        "scope": "item",
+        "selector": "a.book-link"
+      },
+      "charset": "utf-8",
+      "listSelector": "#search-results .book-card",
+      "method": "GET",
+      "title": {
+        "extract": "text",
+        "scope": "item",
+        "selector": ".book-title a"
+      },
+      "urlTemplate": "https://fixture.example.test/search?q={keyword}"
+    },
+    "toc": {
+      "chapterUrl": {
+        "attr": "href",
+        "extract": "attr",
+        "scope": "self"
+      },
+      "listSelector": "#chapter-list > li > a",
+      "title": {
+        "extract": "text",
+        "scope": "self"
+      }
+    }
+  }
+}

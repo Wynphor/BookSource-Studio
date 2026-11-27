@@ -1,0 +1,52 @@
+name: Community PR Validate
+
+on:
+  pull_request_target:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  validate-submissions:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout trusted validator & accepted history state at pinned base commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: trusted-validator
+          persist-credentials: false
+          submodules: false
+
+      - name: Sparse-checkout PR community data & candidate state at pinned head commit (never executed)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: pr-data
+          persist-credentials: false
+          submodules: false
+          sparse-checkout: |
+            community/submissions
+            community/takedowns.json
+            community/state.json
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install trusted validator dependencies
+        working-directory: trusted-validator
+        run: python -m pip install --no-cache-dir pydantic beautifulsoup4 lxml soupsieve jsonschema
+
+      - name: Run required PR validation gate (docs-only pass or strict community data verification)
+        working-directory: trusted-validator
+        run: |
+          python scripts/pr_validate_gate.py \
+            --base-repo . \
+            --base-sha "${{ github.event.pull_request.base.sha }}" \
+            --pr-repo ../pr-data \
+            --head-sha "${{ github.event.pull_request.head.sha }}" \
+            --work-dir "$RUNNER_TEMP/pr-gate"

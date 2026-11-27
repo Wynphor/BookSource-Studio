@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "id": "11111111-2222-4333-8444-555555555556",
+  "kind": "novel",
+  "name": "跨源搜索反例",
+  "baseUrl": "https://fixture.example.test",
+  "search": {
+    "method": "GET",
+    "charset": "utf-8",
+    "urlTemplate": "https://other-site.example.org/search?q=fixed",
+    "listSelector": ".book-card",
+    "title": {
+      "selector": ".book-title",
+      "extract": "text",
+      "scope": "item"
+    },
+    "bookUrl": {
+      "selector": "a.book-link",
+      "extract": "attr",
+      "attr": "href",
+      "scope": "item"
+    }
+  },
+  "detail": {
+    "title": {
+      "selector": "h1",
+      "extract": "text",
+      "scope": "document"
+    }
+  },
+  "toc": {
+    "listSelector": "#chapter-list a",
+    "title": {
+      "extract": "text",
+      "scope": "self"
+    },
+    "chapterUrl": {
+      "extract": "attr",
+      "attr": "href",
+      "scope": "self"
+    }
+  },
+  "content": {
+    "body": {
+      "selector": "#chapter-content",
+      "extract": "text",
+      "scope": "document"
+    }
+  }
+}

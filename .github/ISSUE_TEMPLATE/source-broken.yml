@@ -1,0 +1,49 @@
+name: 书源失效 / 规则异常反馈
+description: 反馈社区目录中的某条书源在目标站点或阅读器上失效
+title: "[书源失效] "
+labels: ["community-broken"]
+body:
+  - type: input
+    id: entry_id
+    attributes:
+      label: 社区条目 ID
+      description: 例如 fixture-novel-site
+      placeholder: entry-id
+    validations:
+      required: true
+  - type: input
+    id: revision
+    attributes:
+      label: 涉及版本 (revision)
+      placeholder: r1
+    validations:
+      required: true
+  - type: dropdown
+    id: target_reader
+    attributes:
+      label: 涉及环境 / 目标阅读器
+      options:
+        - BookSource Studio 本地工作台
+        - Android Legado 3.26101819
+        - VS Code Code Novel Reader 0.7.4
+    validations:
+      required: true
+  - type: dropdown
+    id: failed_stage
+    attributes:
+      label: 失败阶段
+      options:
+        - 搜索 (search)
+        - 详情 (detail)
+        - 目录 (toc)
+        - 正文 (content)
+        - 导出格式导入
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: 复现现象与非敏感诊断
+      description: 请勿粘贴 Cookie、账号密码、API Key 或受版权保护的完整正文/HTML 快照。
+    validations:
+      required: true

@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "id": "11111111-2222-4333-8444-555555555557",
+  "kind": "novel",
+  "name": "越界选择器反例",
+  "baseUrl": "https://fixture.example.test",
+  "search": {
+    "method": "GET",
+    "charset": "utf-8",
+    "urlTemplate": "https://fixture.example.test/search?q={keyword}",
+    "listSelector": ".book-card:has(a.vip)",
+    "title": {
+      "selector": ".book-title",
+      "extract": "text",
+      "scope": "item"
+    },
+    "bookUrl": {
+      "selector": "a.book-link",
+      "extract": "attr",
+      "attr": "href",
+      "scope": "item"
+    }
+  },
+  "detail": {
+    "title": {
+      "selector": "h1",
+      "extract": "text",
+      "scope": "document"
+    }
+  },
+  "toc": {
+    "listSelector": "#chapter-list a",
+    "title": {
+      "extract": "text",
+      "scope": "self"
+    },
+    "chapterUrl": {
+      "extract": "attr",
+      "attr": "href",
+      "scope": "self"
+    }
+  },
+  "content": {
+    "body": {
+      "selector": "#chapter-content",
+      "extract": "text",
+      "scope": "document"
+    }
+  }
+}

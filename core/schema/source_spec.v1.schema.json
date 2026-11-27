@@ -1,0 +1,282 @@
+{
+  "$defs": {
+    "ContentStage": {
+      "additionalProperties": false,
+      "description": "Chapter content extraction stage.",
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/FieldRule"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FieldRule"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "body"
+      ],
+      "title": "ContentStage",
+      "type": "object"
+    },
+    "DetailStage": {
+      "additionalProperties": false,
+      "description": "Book detail page extraction stage.",
+      "properties": {
+        "title": {
+          "$ref": "#/$defs/FieldRule"
+        },
+        "author": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FieldRule"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "description": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FieldRule"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "coverUrl": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FieldRule"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "tocUrl": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FieldRule"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "title"
+      ],
+      "title": "DetailStage",
+      "type": "object"
+    },
+    "FieldRule": {
+      "additionalProperties": false,
+      "description": "Single declarative CSS extraction rule for a scalar or item-relative field.",
+      "properties": {
+        "selector": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "CSS selector within the v1 subset. Required unless scope is 'self'.",
+          "title": "Selector"
+        },
+        "extract": {
+          "description": "Whether to extract normalized text or an element attribute.",
+          "enum": [
+            "text",
+            "attr"
+          ],
+          "title": "Extract",
+          "type": "string"
+        },
+        "attr": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "HTML attribute name when extract is 'attr'.",
+          "title": "Attr"
+        },
+        "scope": {
+          "default": "document",
+          "description": "Extraction root: whole page ('document'), list item ('item'), or item itself ('self').",
+          "enum": [
+            "document",
+            "item",
+            "self"
+          ],
+          "title": "Scope",
+          "type": "string"
+        }
+      },
+      "required": [
+        "extract"
+      ],
+      "title": "FieldRule",
+      "type": "object"
+    },
+    "SearchStage": {
+      "additionalProperties": false,
+      "description": "Novel search page extraction stage (GET + UTF-8).",
+      "properties": {
+        "method": {
+          "const": "GET",
+          "default": "GET",
+          "title": "Method",
+          "type": "string"
+        },
+        "charset": {
+          "const": "utf-8",
+          "default": "utf-8",
+          "title": "Charset",
+          "type": "string"
+        },
+        "urlTemplate": {
+          "maxLength": 512,
+          "minLength": 1,
+          "title": "Urltemplate",
+          "type": "string"
+        },
+        "listSelector": {
+          "maxLength": 160,
+          "minLength": 1,
+          "title": "Listselector",
+          "type": "string"
+        },
+        "title": {
+          "$ref": "#/$defs/FieldRule"
+        },
+        "bookUrl": {
+          "$ref": "#/$defs/FieldRule"
+        },
+        "author": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FieldRule"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "urlTemplate",
+        "listSelector",
+        "title",
+        "bookUrl"
+      ],
+      "title": "SearchStage",
+      "type": "object"
+    },
+    "TocStage": {
+      "additionalProperties": false,
+      "description": "Table of contents extraction stage.",
+      "properties": {
+        "listSelector": {
+          "maxLength": 160,
+          "minLength": 1,
+          "title": "Listselector",
+          "type": "string"
+        },
+        "title": {
+          "$ref": "#/$defs/FieldRule"
+        },
+        "chapterUrl": {
+          "$ref": "#/$defs/FieldRule"
+        }
+      },
+      "required": [
+        "listSelector",
+        "title",
+        "chapterUrl"
+      ],
+      "title": "TocStage",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Unified BookSource Studio SourceSpec v1 for declarative novel rules.",
+  "properties": {
+    "schemaVersion": {
+      "const": 1,
+      "default": 1,
+      "title": "Schemaversion",
+      "type": "integer"
+    },
+    "id": {
+      "format": "uuid",
+      "title": "Id",
+      "type": "string"
+    },
+    "kind": {
+      "const": "novel",
+      "default": "novel",
+      "title": "Kind",
+      "type": "string"
+    },
+    "name": {
+      "maxLength": 120,
+      "minLength": 1,
+      "title": "Name",
+      "type": "string"
+    },
+    "baseUrl": {
+      "maxLength": 256,
+      "minLength": 8,
+      "title": "Baseurl",
+      "type": "string"
+    },
+    "search": {
+      "$ref": "#/$defs/SearchStage"
+    },
+    "detail": {
+      "$ref": "#/$defs/DetailStage"
+    },
+    "toc": {
+      "$ref": "#/$defs/TocStage"
+    },
+    "content": {
+      "$ref": "#/$defs/ContentStage"
+    }
+  },
+  "required": [
+    "id",
+    "name",
+    "baseUrl",
+    "search",
+    "detail",
+    "toc",
+    "content"
+  ],
+  "title": "SourceSpec",
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://booksource-studio.local/schemas/source_spec.v1.schema.json"
+}

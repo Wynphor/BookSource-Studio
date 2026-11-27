@@ -1,0 +1,74 @@
+{
+  "changeSummary": "适配同页改版目录结构（#catalog-panel .chapter-row > a.chapter-link），保持双格式导出兼容",
+  "contributor": "booksource-studio-maintainers",
+  "id": "fixture-novel-same-page",
+  "kind": "novel",
+  "license": "MIT",
+  "manifestVersion": 1,
+  "name": "同页详情目录示例站（受控夹具 v2）",
+  "revision": 2,
+  "source": {
+    "baseUrl": "https://fixture.example.test",
+    "originType": "controlled-fixture",
+    "siteName": "BookSource Studio 受控同页夹具站",
+    "sourceSpecId": "22222222-3333-4444-8555-666666666666"
+  },
+  "specSha256": "c2f2ab324f04ecf27100a7c2fb415c5ecddd9fbb8ec914ee575bb119288aa0ac",
+  "targets": [
+    {
+      "adapterId": "code-novel-reader",
+      "compatibilityStatus": "fixture-verified",
+      "evidenceType": "controlled-fixture",
+      "notes": "通过同页改版夹具四段联测与 Code Novel Reader 0.7.4 导出校验。",
+      "targetVersion": "0.7.4"
+    },
+    {
+      "adapterId": "legado-3",
+      "compatibilityStatus": "fixture-verified",
+      "evidenceType": "controlled-fixture",
+      "notes": "通过同页改版夹具四段联测与 Legado 3.26101819 导出校验。",
+      "targetVersion": "3.26101819"
+    }
+  ],
+  "testEvidence": {
+    "allStagesPassed": true,
+    "assertionTypes": [
+      "expectedBookTitle"
+    ],
+    "evidenceType": "controlled-fixture",
+    "samplesFingerprint": "568df028dfab680d1f17ec220e35c2f5a5be2fc037fde6cbd856967c3f008328",
+    "sourceVersionNumber": 2,
+    "specSha256": "c2f2ab324f04ecf27100a7c2fb415c5ecddd9fbb8ec914ee575bb119288aa0ac",
+    "stages": {
+      "content": {
+        "inputKind": "controlled-fixture",
+        "matchCount": 1,
+        "ok": true,
+        "sampleByteSize": 818,
+        "sampleSha256": "3ac5d7e31afb7b7a40fc08a7a13b7058345fb888fa4f0faeb87c72abf0859f79"
+      },
+      "detail": {
+        "inputKind": "controlled-fixture",
+        "matchCount": 1,
+        "ok": true,
+        "sampleByteSize": 921,
+        "sampleSha256": "875405b2bfefadc6a858ef2aba0e07f2667eb31abc4fc6e1f53a2ea32273ee4d"
+      },
+      "search": {
+        "inputKind": "controlled-fixture",
+        "matchCount": 1,
+        "ok": true,
+        "sampleByteSize": 382,
+        "sampleSha256": "20e9a877e31f2ff2b3435d52eb133735f74b47e797d3a0a3c42d38d5827faac8"
+      },
+      "toc": {
+        "inputKind": "controlled-fixture",
+        "matchCount": 2,
+        "ok": true,
+        "sampleByteSize": 921,
+        "sampleSha256": "875405b2bfefadc6a858ef2aba0e07f2667eb31abc4fc6e1f53a2ea32273ee4d"
+      }
+    },
+    "verifiedAt": "2026-11-26T00:00:00Z"
+  }
+}

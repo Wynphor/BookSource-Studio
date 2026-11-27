@@ -1,0 +1,538 @@
+{
+  "$defs": {
+    "CommunityFileRef": {
+      "additionalProperties": false,
+      "description": "Relative static community artifact reference with integrity digest and size.",
+      "properties": {
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "sha256": {
+          "title": "Sha256",
+          "type": "string"
+        },
+        "byteSize": {
+          "minimum": 1,
+          "title": "Bytesize",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path",
+        "sha256",
+        "byteSize"
+      ],
+      "title": "CommunityFileRef",
+      "type": "object"
+    },
+    "CommunityIndexEntry": {
+      "additionalProperties": false,
+      "description": "Latest active catalog entry in `community/index.json`.",
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "revision": {
+          "minimum": 1,
+          "title": "Revision",
+          "type": "integer"
+        },
+        "kind": {
+          "const": "novel",
+          "default": "novel",
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "baseUrl": {
+          "title": "Baseurl",
+          "type": "string"
+        },
+        "contributor": {
+          "title": "Contributor",
+          "type": "string"
+        },
+        "license": {
+          "title": "License",
+          "type": "string"
+        },
+        "changeSummary": {
+          "title": "Changesummary",
+          "type": "string"
+        },
+        "summary": {
+          "title": "Summary",
+          "type": "string"
+        },
+        "specSha256": {
+          "title": "Specsha256",
+          "type": "string"
+        },
+        "adapters": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Adapters",
+          "type": "array"
+        },
+        "source": {
+          "$ref": "#/$defs/SubmissionOrigin"
+        },
+        "sourceFile": {
+          "$ref": "#/$defs/CommunityFileRef"
+        },
+        "manifestFile": {
+          "$ref": "#/$defs/CommunityFileRef"
+        },
+        "importBundleFile": {
+          "$ref": "#/$defs/CommunityFileRef"
+        },
+        "targets": {
+          "items": {
+            "$ref": "#/$defs/CommunityTargetArtifact"
+          },
+          "title": "Targets",
+          "type": "array"
+        },
+        "testEvidence": {
+          "$ref": "#/$defs/PublicTestEvidence"
+        },
+        "revisions": {
+          "items": {
+            "$ref": "#/$defs/CommunityRevisionRef"
+          },
+          "title": "Revisions",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "revision",
+        "name",
+        "baseUrl",
+        "contributor",
+        "license",
+        "changeSummary",
+        "summary",
+        "specSha256",
+        "adapters",
+        "source",
+        "sourceFile",
+        "manifestFile",
+        "importBundleFile",
+        "targets",
+        "testEvidence",
+        "revisions"
+      ],
+      "title": "CommunityIndexEntry",
+      "type": "object"
+    },
+    "CommunityRevisionRef": {
+      "additionalProperties": false,
+      "description": "Immutable revision metadata recorded in `community/index.json` for regression checks.",
+      "properties": {
+        "revision": {
+          "minimum": 1,
+          "title": "Revision",
+          "type": "integer"
+        },
+        "changeSummary": {
+          "title": "Changesummary",
+          "type": "string"
+        },
+        "specSha256": {
+          "title": "Specsha256",
+          "type": "string"
+        },
+        "manifestPath": {
+          "title": "Manifestpath",
+          "type": "string"
+        },
+        "manifestSha256": {
+          "title": "Manifestsha256",
+          "type": "string"
+        },
+        "sourcePath": {
+          "title": "Sourcepath",
+          "type": "string"
+        },
+        "sourceFileSha256": {
+          "title": "Sourcefilesha256",
+          "type": "string"
+        },
+        "verifiedAt": {
+          "title": "Verifiedat",
+          "type": "string"
+        }
+      },
+      "required": [
+        "revision",
+        "changeSummary",
+        "specSha256",
+        "manifestPath",
+        "manifestSha256",
+        "sourcePath",
+        "sourceFileSha256",
+        "verifiedAt"
+      ],
+      "title": "CommunityRevisionRef",
+      "type": "object"
+    },
+    "CommunityTargetArtifact": {
+      "additionalProperties": false,
+      "description": "Built reader-specific export metadata in `community/index.json`.",
+      "properties": {
+        "adapterId": {
+          "title": "Adapterid",
+          "type": "string"
+        },
+        "adapterDisplayName": {
+          "title": "Adapterdisplayname",
+          "type": "string"
+        },
+        "adapterVersion": {
+          "title": "Adapterversion",
+          "type": "string"
+        },
+        "targetVersion": {
+          "title": "Targetversion",
+          "type": "string"
+        },
+        "compatibilityStatus": {
+          "enum": [
+            "fixture-verified",
+            "device-verified",
+            "unverified-on-device"
+          ],
+          "title": "Compatibilitystatus",
+          "type": "string"
+        },
+        "evidenceType": {
+          "enum": [
+            "controlled-fixture",
+            "local-mock",
+            "real-reader"
+          ],
+          "title": "Evidencetype",
+          "type": "string"
+        },
+        "filename": {
+          "title": "Filename",
+          "type": "string"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "sha256": {
+          "title": "Sha256",
+          "type": "string"
+        },
+        "byteSize": {
+          "minimum": 1,
+          "title": "Bytesize",
+          "type": "integer"
+        },
+        "warnings": {
+          "items": {
+            "$ref": "#/$defs/Diagnostic"
+          },
+          "title": "Warnings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "adapterId",
+        "adapterDisplayName",
+        "adapterVersion",
+        "targetVersion",
+        "compatibilityStatus",
+        "evidenceType",
+        "filename",
+        "path",
+        "sha256",
+        "byteSize"
+      ],
+      "title": "CommunityTargetArtifact",
+      "type": "object"
+    },
+    "Diagnostic": {
+      "additionalProperties": false,
+      "description": "Structured diagnostic anchored to a fieldPath.",
+      "properties": {
+        "severity": {
+          "enum": [
+            "error",
+            "warning"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
+        "category": {
+          "enum": [
+            "schema",
+            "semantic",
+            "selector",
+            "adapter",
+            "runtime"
+          ],
+          "title": "Category",
+          "type": "string"
+        },
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "fieldPath": {
+          "title": "Fieldpath",
+          "type": "string"
+        }
+      },
+      "required": [
+        "severity",
+        "category",
+        "code",
+        "message",
+        "fieldPath"
+      ],
+      "title": "Diagnostic",
+      "type": "object"
+    },
+    "PublicStageEvidence": {
+      "additionalProperties": false,
+      "description": "Sanitized per-stage test summary safe for public community publication.",
+      "properties": {
+        "ok": {
+          "const": true,
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "matchCount": {
+          "minimum": 1,
+          "title": "Matchcount",
+          "type": "integer"
+        },
+        "sampleSha256": {
+          "title": "Samplesha256",
+          "type": "string"
+        },
+        "sampleByteSize": {
+          "minimum": 1,
+          "title": "Samplebytesize",
+          "type": "integer"
+        },
+        "inputKind": {
+          "enum": [
+            "manual",
+            "http",
+            "playwright",
+            "controlled-fixture"
+          ],
+          "title": "Inputkind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ok",
+        "matchCount",
+        "sampleSha256",
+        "sampleByteSize",
+        "inputKind"
+      ],
+      "title": "PublicStageEvidence",
+      "type": "object"
+    },
+    "PublicTestEvidence": {
+      "additionalProperties": false,
+      "description": "Sanitized 4-stage chain test evidence bound to a specific SourceSpec digest.",
+      "properties": {
+        "evidenceType": {
+          "enum": [
+            "controlled-fixture",
+            "local-verified"
+          ],
+          "title": "Evidencetype",
+          "type": "string"
+        },
+        "verifiedAt": {
+          "title": "Verifiedat",
+          "type": "string"
+        },
+        "sourceVersionNumber": {
+          "minimum": 1,
+          "title": "Sourceversionnumber",
+          "type": "integer"
+        },
+        "allStagesPassed": {
+          "default": true,
+          "title": "Allstagespassed",
+          "type": "boolean"
+        },
+        "stages": {
+          "additionalProperties": {
+            "$ref": "#/$defs/PublicStageEvidence"
+          },
+          "propertyNames": {
+            "enum": [
+              "search",
+              "detail",
+              "toc",
+              "content"
+            ]
+          },
+          "title": "Stages",
+          "type": "object"
+        },
+        "assertionTypes": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "Assertiontypes",
+          "type": "array"
+        },
+        "samplesFingerprint": {
+          "title": "Samplesfingerprint",
+          "type": "string"
+        },
+        "specSha256": {
+          "title": "Specsha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "evidenceType",
+        "verifiedAt",
+        "sourceVersionNumber",
+        "stages",
+        "samplesFingerprint",
+        "specSha256"
+      ],
+      "title": "PublicTestEvidence",
+      "type": "object"
+    },
+    "SubmissionOrigin": {
+      "additionalProperties": false,
+      "description": "Public provenance metadata for a submitted SourceSpec.",
+      "properties": {
+        "siteName": {
+          "maxLength": 120,
+          "minLength": 1,
+          "title": "Sitename",
+          "type": "string"
+        },
+        "baseUrl": {
+          "maxLength": 256,
+          "minLength": 8,
+          "title": "Baseurl",
+          "type": "string"
+        },
+        "originType": {
+          "default": "controlled-fixture",
+          "enum": [
+            "controlled-fixture",
+            "public-site"
+          ],
+          "title": "Origintype",
+          "type": "string"
+        },
+        "sourceSpecId": {
+          "format": "uuid",
+          "title": "Sourcespecid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "siteName",
+        "baseUrl",
+        "sourceSpecId"
+      ],
+      "title": "SubmissionOrigin",
+      "type": "object"
+    },
+    "TakedownRecord": {
+      "additionalProperties": false,
+      "description": "Record of a delisted community entry (`community/takedowns.json`).",
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "lastRevision": {
+          "minimum": 1,
+          "title": "Lastrevision",
+          "type": "integer"
+        },
+        "reason": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        },
+        "reference": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Reference",
+          "type": "string"
+        },
+        "delistedAt": {
+          "title": "Delistedat",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "lastRevision",
+        "reason",
+        "reference",
+        "delistedAt"
+      ],
+      "title": "TakedownRecord",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Deterministic built community catalog (`community/index.json`).",
+  "properties": {
+    "indexVersion": {
+      "const": 1,
+      "default": 1,
+      "title": "Indexversion",
+      "type": "integer"
+    },
+    "catalogSha256": {
+      "title": "Catalogsha256",
+      "type": "string"
+    },
+    "entries": {
+      "items": {
+        "$ref": "#/$defs/CommunityIndexEntry"
+      },
+      "title": "Entries",
+      "type": "array"
+    },
+    "takedowns": {
+      "items": {
+        "$ref": "#/$defs/TakedownRecord"
+      },
+      "title": "Takedowns",
+      "type": "array"
+    }
+  },
+  "required": [
+    "catalogSha256"
+  ],
+  "title": "CommunityIndex",
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://booksource-studio.local/schemas/community_index.v1.schema.json"
+}

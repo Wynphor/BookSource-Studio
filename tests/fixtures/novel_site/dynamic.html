@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>动态渲染与状态持久测试页</title>
+</head>
+<body>
+  <h1>动态书单与存储探针</h1>
+  <div id="dynamic-list">加载中...</div>
+  <div id="storage-status">idle</div>
+  <script>
+    setTimeout(() => {
+      const container = document.getElementById('dynamic-list');
+      container.innerHTML = '';
+      const items = [
+        { title: '动态条目一：黎明轨道', href: '/book/2001.html' },
+        { title: '动态条目二：深海回声', href: '/book/2002.html' }
+      ];
+      for (const item of items) {
+        const div = document.createElement('div');
+        div.className = 'item';
+        const a = document.createElement('a');
+        a.href = item.href;
+        a.textContent = item.title;
+        div.appendChild(a);
+        container.appendChild(div);
+      }
+      container.dataset.ready = 'true';
+    }, 250);
+
+    window.writePersistentState = async function(token) {
+      const expires = new Date(Date.now() + 7 * 86400 * 1000).toUTCString();
+      document.cookie = `bss_session=${encodeURIComponent(token)}; expires=${expires}; path=/; SameSite=Lax`;
+      localStorage.setItem('bss_ls_token', token);
+      await new Promise((resolve, reject) => {
+        const req = indexedDB.open('bss_probe_db', 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains('kv')) {
+            db.createObjectStore('kv');
+          }
+        };
+        req.onsuccess = () => {
+          const db = req.result;
+          const tx = db.transaction('kv', 'readwrite');
+          tx.objectStore('kv').put(token, 'idb_token');
+          tx.oncomplete = () => { db.close(); resolve(); };
+          tx.onerror = () => reject(tx.error);
+        };
+        req.onerror = () => reject(req.error);
+      });
+      document.getElementById('storage-status').textContent = 'written';
+      return true;
+    };
+
+    window.readPersistentState = async function() {
+      const cookiePair = document.cookie
+        .split('; ')
+        .find((row) => row.startsWith('bss_session='));
+      const cookieVal = cookiePair ? decodeURIComponent(cookiePair.split('=')[1]) : null;
+      const lsVal = localStorage.getItem('bss_ls_token');
+      const idbVal = await new Promise((resolve, reject) => {
+        const req = indexedDB.open('bss_probe_db', 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains('kv')) {
+            db.createObjectStore('kv');
+          }
+        };
+        req.onsuccess = () => {
+          const db = req.result;
+          const tx = db.transaction('kv', 'readonly');
+          const getReq = tx.objectStore('kv').get('idb_token');
+          getReq.onsuccess = () => { db.close(); resolve(getReq.result ?? null); };
+          getReq.onerror = () => { db.close(); reject(getReq.error); };
+        };
+        req.onerror = () => reject(req.error);
+      });
+      return { cookie: cookieVal, localStorage: lsVal, indexedDB: idbVal };
+    };
+  </script>
+</body>
+</html>

@@ -1,0 +1,244 @@
+{
+  "catalogSha256": "4783a74fe91344658ffb6d7e67788ea7a80d129b587585533bbb31e3ee93066a",
+  "entries": [
+    {
+      "adapters": [
+        "code-novel-reader",
+        "legado-3"
+      ],
+      "baseUrl": "https://fixture.example.test",
+      "changeSummary": "受控同页详情与目录夹具规则（支持 Legado 3 与 Code Novel Reader 双格式导出）",
+      "contributor": "booksource-studio-maintainers",
+      "id": "fixture-novel-same-page",
+      "importBundleFile": {
+        "byteSize": 4818,
+        "path": "packages/fixture-novel-same-page/r1/fixture-novel-same-page-r1.community-import.json",
+        "sha256": "5752155e8572124357dcb3b8e3918074778de0146c318ec3160b9b3545784459"
+      },
+      "kind": "novel",
+      "license": "MIT",
+      "manifestFile": {
+        "byteSize": 2671,
+        "path": "sources/fixture-novel-same-page/r1/manifest.json",
+        "sha256": "7a94bf69af7546f7a127709623de9526815ec2c2ca3ce600de398266100c6747"
+      },
+      "name": "同页详情目录示例站（受控夹具）",
+      "revision": 1,
+      "revisions": [
+        {
+          "changeSummary": "受控同页详情与目录夹具规则（支持 Legado 3 与 Code Novel Reader 双格式导出）",
+          "manifestPath": "sources/fixture-novel-same-page/r1/manifest.json",
+          "manifestSha256": "7a94bf69af7546f7a127709623de9526815ec2c2ca3ce600de398266100c6747",
+          "revision": 1,
+          "sourceFileSha256": "39a57bf40b1fdabd76878007b6f693d42b1b7cac9c9677f4ccf09ccbf754d120",
+          "sourcePath": "sources/fixture-novel-same-page/r1/source.json",
+          "specSha256": "868683c305d58852d86ad8958c83f0fd6cbd5760fc7dc2fced45f57eb4020c84",
+          "verifiedAt": "2026-11-26T00:00:00Z"
+        }
+      ],
+      "source": {
+        "baseUrl": "https://fixture.example.test",
+        "originType": "controlled-fixture",
+        "siteName": "BookSource Studio 受控同页夹具站",
+        "sourceSpecId": "22222222-3333-4444-8555-666666666666"
+      },
+      "sourceFile": {
+        "byteSize": 1437,
+        "path": "sources/fixture-novel-same-page/r1/source.json",
+        "sha256": "39a57bf40b1fdabd76878007b6f693d42b1b7cac9c9677f4ccf09ccbf754d120"
+      },
+      "specSha256": "868683c305d58852d86ad8958c83f0fd6cbd5760fc7dc2fced45f57eb4020c84",
+      "summary": "受控同页详情与目录夹具规则（支持 Legado 3 与 Code Novel Reader 双格式导出）",
+      "targets": [
+        {
+          "adapterDisplayName": "VS Code Code Novel Reader",
+          "adapterId": "code-novel-reader",
+          "adapterVersion": "0.1.0",
+          "byteSize": 753,
+          "compatibilityStatus": "fixture-verified",
+          "evidenceType": "controlled-fixture",
+          "filename": "code-novel-reader-22222222-3333-4444-8555-666666666666.json",
+          "path": "downloads/fixture-novel-same-page/r1/code-novel-reader-0.7.4.json",
+          "sha256": "51e44954b3077546e30b8d1c51da22216a08a9c77345c7b206f2f4a1f8d19732",
+          "targetVersion": "0.7.4",
+          "warnings": []
+        },
+        {
+          "adapterDisplayName": "Android Legado 3",
+          "adapterId": "legado-3",
+          "adapterVersion": "0.1.0",
+          "byteSize": 1104,
+          "compatibilityStatus": "fixture-verified",
+          "evidenceType": "controlled-fixture",
+          "filename": "legado3-22222222-3333-4444-8555-666666666666.json",
+          "path": "downloads/fixture-novel-same-page/r1/legado-3-3.26101819.json",
+          "sha256": "4d3b8f0eb6a1a8ae76a7d142669a6a0edfa4a51863f5e1445105bb906a696941",
+          "targetVersion": "3.26101819",
+          "warnings": [
+            {
+              "category": "adapter",
+              "code": "OPTIONAL_DISPLAY_FIELD_OMITTED",
+              "fieldPath": "detail.description",
+              "message": "Optional display rule 'detail.description' is omitted in SourceSpec.",
+              "severity": "warning"
+            },
+            {
+              "category": "adapter",
+              "code": "OPTIONAL_DISPLAY_FIELD_OMITTED",
+              "fieldPath": "detail.coverUrl",
+              "message": "Optional display rule 'detail.coverUrl' is omitted in SourceSpec.",
+              "severity": "warning"
+            }
+          ]
+        }
+      ],
+      "testEvidence": {
+        "allStagesPassed": true,
+        "assertionTypes": [
+          "expectedBookTitle"
+        ],
+        "evidenceType": "controlled-fixture",
+        "samplesFingerprint": "1258376f861bbb92107f89e4baf9b6d93a9493bdfe7b64c9184f0b38ea149930",
+        "sourceVersionNumber": 1,
+        "specSha256": "868683c305d58852d86ad8958c83f0fd6cbd5760fc7dc2fced45f57eb4020c84",
+        "stages": {
+          "content": {
+            "inputKind": "controlled-fixture",
+            "matchCount": 1,
+            "ok": true,
+            "sampleByteSize": 818,
+            "sampleSha256": "3ac5d7e31afb7b7a40fc08a7a13b7058345fb888fa4f0faeb87c72abf0859f79"
+          },
+          "detail": {
+            "inputKind": "controlled-fixture",
+            "matchCount": 1,
+            "ok": true,
+            "sampleByteSize": 665,
+            "sampleSha256": "2f66966793bbed6cee22e759df7fd178abd92fafa049be2eba42a21a117aa329"
+          },
+          "search": {
+            "inputKind": "controlled-fixture",
+            "matchCount": 1,
+            "ok": true,
+            "sampleByteSize": 382,
+            "sampleSha256": "20e9a877e31f2ff2b3435d52eb133735f74b47e797d3a0a3c42d38d5827faac8"
+          },
+          "toc": {
+            "inputKind": "controlled-fixture",
+            "matchCount": 2,
+            "ok": true,
+            "sampleByteSize": 665,
+            "sampleSha256": "2f66966793bbed6cee22e759df7fd178abd92fafa049be2eba42a21a117aa329"
+          }
+        },
+        "verifiedAt": "2026-11-26T00:00:00Z"
+      }
+    },
+    {
+      "adapters": [
+        "legado-3"
+      ],
+      "baseUrl": "https://fixture.example.test",
+      "changeSummary": "受控四段小说站点夹具规则（GET + UTF-8 + CSS v1，独立目录页）",
+      "contributor": "booksource-studio-maintainers",
+      "id": "fixture-novel-site",
+      "importBundleFile": {
+        "byteSize": 4886,
+        "path": "packages/fixture-novel-site/r1/fixture-novel-site-r1.community-import.json",
+        "sha256": "23fda891ee17a7ea9e9458bf65ce97cc068211008fc123fd7ed9b5bd01dfe71c"
+      },
+      "kind": "novel",
+      "license": "MIT",
+      "manifestFile": {
+        "byteSize": 2319,
+        "path": "sources/fixture-novel-site/r1/manifest.json",
+        "sha256": "317861731d581bfb704cb86014ca0c6e83cfdb0ff83a24a8c0c01f86777ccc96"
+      },
+      "name": "示例小说站（受控夹具）",
+      "revision": 1,
+      "revisions": [
+        {
+          "changeSummary": "受控四段小说站点夹具规则（GET + UTF-8 + CSS v1，独立目录页）",
+          "manifestPath": "sources/fixture-novel-site/r1/manifest.json",
+          "manifestSha256": "317861731d581bfb704cb86014ca0c6e83cfdb0ff83a24a8c0c01f86777ccc96",
+          "revision": 1,
+          "sourceFileSha256": "e2bdc09e02a585b2ce543b73de727367da9acde8c488281dedf1bff677901776",
+          "sourcePath": "sources/fixture-novel-site/r1/source.json",
+          "specSha256": "f34df1a7bea94713afd6d3fea9157ea5f949d9ec364b46cbae27ad23e454ea90",
+          "verifiedAt": "2026-11-26T00:00:00Z"
+        }
+      ],
+      "source": {
+        "baseUrl": "https://fixture.example.test",
+        "originType": "controlled-fixture",
+        "siteName": "BookSource Studio 受控小说夹具站",
+        "sourceSpecId": "11111111-2222-4333-8444-555555555555"
+      },
+      "sourceFile": {
+        "byteSize": 1842,
+        "path": "sources/fixture-novel-site/r1/source.json",
+        "sha256": "e2bdc09e02a585b2ce543b73de727367da9acde8c488281dedf1bff677901776"
+      },
+      "specSha256": "f34df1a7bea94713afd6d3fea9157ea5f949d9ec364b46cbae27ad23e454ea90",
+      "summary": "受控四段小说站点夹具规则（GET + UTF-8 + CSS v1，独立目录页）",
+      "targets": [
+        {
+          "adapterDisplayName": "Android Legado 3",
+          "adapterId": "legado-3",
+          "adapterVersion": "0.1.0",
+          "byteSize": 1261,
+          "compatibilityStatus": "fixture-verified",
+          "evidenceType": "controlled-fixture",
+          "filename": "legado3-11111111-2222-4333-8444-555555555555.json",
+          "path": "downloads/fixture-novel-site/r1/legado-3-3.26101819.json",
+          "sha256": "f6f7aa314b96d016d8682f8bb510a4b6f1ace380aa063e45cd25df0f7827ae1f",
+          "targetVersion": "3.26101819",
+          "warnings": []
+        }
+      ],
+      "testEvidence": {
+        "allStagesPassed": true,
+        "assertionTypes": [
+          "expectedBookTitle"
+        ],
+        "evidenceType": "controlled-fixture",
+        "samplesFingerprint": "7ad396b0caca1a33b2b4b209817cede55dc077153d0d2dab646edca989b82691",
+        "sourceVersionNumber": 1,
+        "specSha256": "f34df1a7bea94713afd6d3fea9157ea5f949d9ec364b46cbae27ad23e454ea90",
+        "stages": {
+          "content": {
+            "inputKind": "controlled-fixture",
+            "matchCount": 1,
+            "ok": true,
+            "sampleByteSize": 504,
+            "sampleSha256": "d088eb720459b19a50fe513bd9c57cbd299f24fc7a14b8b57879489c1984a31f"
+          },
+          "detail": {
+            "inputKind": "controlled-fixture",
+            "matchCount": 1,
+            "ok": true,
+            "sampleByteSize": 573,
+            "sampleSha256": "af6ed7f92d1b89056f4a07ff266e40281d19a7cdc9ecb8f0c3090c68569cccd3"
+          },
+          "search": {
+            "inputKind": "controlled-fixture",
+            "matchCount": 2,
+            "ok": true,
+            "sampleByteSize": 558,
+            "sampleSha256": "65f5c979479508fa4500ea7e0e69b40c8ed9dd7c28108ebfcac7701959eb3c39"
+          },
+          "toc": {
+            "inputKind": "controlled-fixture",
+            "matchCount": 2,
+            "ok": true,
+            "sampleByteSize": 372,
+            "sampleSha256": "bf6a4d799bb83fc51b94af1aac1ff8bd2fad26899795db1655987bedce3aa32b"
+          }
+        },
+        "verifiedAt": "2026-11-26T00:00:00Z"
+      }
+    }
+  ],
+  "indexVersion": 1,
+  "takedowns": []
+}

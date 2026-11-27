@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>安全边界测试页</title>
+</head>
+<body>
+  <article id="chapter">
+    <h1 class="chapter-heading">安全测试章节 &lt;script&gt;alert(1)&lt;/script&gt;</h1>
+    <div id="chapter-content">
+      <p>第一段安全正文内容。</p>
+      <script>window.__xss = 1;</script>
+      <img src="x" onerror="window.__xss = 2" />
+      <p>&lt;img src=x onerror="window.__xss=3"&gt;</p>
+    </div>
+  </article>
+</body>
+</html>

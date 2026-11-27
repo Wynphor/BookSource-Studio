@@ -1,0 +1,135 @@
+name: Deploy Static Pages & Community Catalog
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout exact commit under validation
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          submodules: false
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Verify ref is protected main and commit is still latest on remote main
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          TRIGGER_REF: ${{ github.ref }}
+          BUILD_SHA: ${{ github.sha }}
+          REPO_SLUG: ${{ github.repository }}
+        run: |
+          python scripts/pages_deploy_gate.py check-ref \
+            --event-name "$EVENT_NAME" \
+            --ref "$TRIGGER_REF" \
+            --build-sha "$BUILD_SHA" \
+            --remote-url "https://github.com/$REPO_SLUG.git" \
+            --repo-dir . \
+            --protected-branch main \
+            --github-token-env GITHUB_TOKEN
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Python dependencies
+        run: python -m pip install --no-cache-dir pydantic beautifulsoup4 lxml soupsieve jsonschema
+
+      - name: Validate accepted community state and build static community catalog
+        run: |
+          if [ ! -f community/state.json ]; then
+            echo "ERROR: Missing accepted history state community/state.json on protected branch." >&2
+            exit 1
+          fi
+          python scripts/validate_community.py --community-dir community --baseline-state community/state.json --candidate-state community/state.json
+          python scripts/build_community.py --community-dir community --baseline-state community/state.json --candidate-state community/state.json --sync-web-public --verify-determinism
+
+      - name: Setup Pages
+        id: pages
+        uses: actions/configure-pages@v5
+
+      - name: Build Vue 3 static site for GitHub Pages subpath
+        working-directory: apps/web
+        env:
+          VITE_BASE_PATH: ${{ steps.pages.outputs.base_path }}/
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build:subpath
+
+      - name: Bind built commit SHA and state digest to Pages artifact
+        env:
+          BUILD_SHA: ${{ github.sha }}
+        run: |
+          python scripts/pages_deploy_gate.py bind-artifact \
+            --build-sha "$BUILD_SHA" \
+            --state-file community/state.json \
+            --dist-dir apps/web/dist-subpath \
+            --binding-file apps/web/dist-subpath/pages-build-binding.json \
+            --protected-branch main
+
+      - name: Verify bound commit SHA still matches live remote main before upload
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUILD_SHA: ${{ github.sha }}
+          REPO_SLUG: ${{ github.repository }}
+        run: |
+          python scripts/pages_deploy_gate.py verify-before-deploy \
+            --binding-file apps/web/dist-subpath/pages-build-binding.json \
+            --dist-dir apps/web/dist-subpath \
+            --remote-url "https://github.com/$REPO_SLUG.git" \
+            --expected-commit-sha "$BUILD_SHA" \
+            --state-file community/state.json \
+            --repo-dir . \
+            --protected-branch main \
+            --github-token-env GITHUB_TOKEN
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: apps/web/dist-subpath
+
+      - name: Verify bound commit SHA still matches live remote main before deploy
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUILD_SHA: ${{ github.sha }}
+          REPO_SLUG: ${{ github.repository }}
+        run: |
+          python scripts/pages_deploy_gate.py verify-before-deploy \
+            --binding-file apps/web/dist-subpath/pages-build-binding.json \
+            --dist-dir apps/web/dist-subpath \
+            --remote-url "https://github.com/$REPO_SLUG.git" \
+            --expected-commit-sha "$BUILD_SHA" \
+            --state-file community/state.json \
+            --repo-dir . \
+            --protected-branch main \
+            --github-token-env GITHUB_TOKEN
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

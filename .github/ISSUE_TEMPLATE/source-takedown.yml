@@ -1,0 +1,37 @@
+name: 书源下架 / 权利与合规申诉
+description: 申请下架社区目录中的书源条目（版权、授权、隐私或滥用问题）
+title: "[下架申请] "
+labels: ["community-takedown"]
+body:
+  - type: input
+    id: entry_id
+    attributes:
+      label: 社区条目 ID
+      placeholder: entry-id
+    validations:
+      required: true
+  - type: input
+    id: revision
+    attributes:
+      label: 当前或最后涉及的 revision
+      placeholder: r1
+    validations:
+      required: true
+  - type: dropdown
+    id: reason_type
+    attributes:
+      label: 下架原因分类
+      options:
+        - 版权 / 权利人要求下架
+        - 目标站点禁止抓取或授权撤回
+        - 包含敏感/私有/违规内容
+        - 维护者主动废弃
+    validations:
+      required: true
+  - type: textarea
+    id: explanation
+    attributes:
+      label: 事实说明与联系凭证
+      description: 请说明依据或权利证明，请勿在公开 Issue 中附带个人隐私或站点登录凭据。
+    validations:
+      required: true

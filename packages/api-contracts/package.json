@@ -1,0 +1,12 @@
+{
+  "name": "@booksource-studio/api-contracts",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "generate": "openapi-typescript openapi.json -o src/generated/openapi.d.ts"
+  },
+  "devDependencies": {
+    "openapi-typescript": "^7.5.2"
+  }
+}

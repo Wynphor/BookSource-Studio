@@ -1,0 +1,28 @@
+{
+  "addedAt": 0,
+  "catalog": {
+    "authorSelector": "#book-detail .detail-author span",
+    "chapterSelector": "#chapter-list > li > a",
+    "titleSelector": "#book-detail .detail-title"
+  },
+  "chapter": {
+    "contentSelector": "#chapter-content",
+    "titleSelector": "#chapter .chapter-heading"
+  },
+  "domains": [
+    "fixture.example.test"
+  ],
+  "enabled": true,
+  "id": "custom-f54931bd38a6bebd",
+  "name": "同页详情目录示例站",
+  "search": {
+    "authorSelector": ".book-author",
+    "charset": "utf-8",
+    "method": "GET",
+    "resultSelector": "#search-results .book-card",
+    "titleSelector": ".book-title a",
+    "url": "https://fixture.example.test/search?q={keyword}",
+    "urlSelector": "a.book-link"
+  },
+  "version": 1
+}

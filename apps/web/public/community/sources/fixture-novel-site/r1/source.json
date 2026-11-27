@@ -1,0 +1,82 @@
+{
+  "baseUrl": "https://fixture.example.test",
+  "content": {
+    "body": {
+      "extract": "text",
+      "scope": "document",
+      "selector": "#chapter-content"
+    },
+    "title": {
+      "extract": "text",
+      "scope": "document",
+      "selector": "#chapter .chapter-heading"
+    }
+  },
+  "detail": {
+    "author": {
+      "extract": "text",
+      "scope": "document",
+      "selector": "#book-detail .detail-author span"
+    },
+    "coverUrl": {
+      "attr": "src",
+      "extract": "attr",
+      "scope": "document",
+      "selector": "#book-detail img.detail-cover"
+    },
+    "description": {
+      "extract": "text",
+      "scope": "document",
+      "selector": "#book-detail .detail-intro"
+    },
+    "title": {
+      "extract": "text",
+      "scope": "document",
+      "selector": "#book-detail .detail-title"
+    },
+    "tocUrl": {
+      "attr": "href",
+      "extract": "attr",
+      "scope": "document",
+      "selector": "#book-detail a.toc-entry"
+    }
+  },
+  "id": "11111111-2222-4333-8444-555555555555",
+  "kind": "novel",
+  "name": "示例小说站",
+  "schemaVersion": 1,
+  "search": {
+    "author": {
+      "extract": "text",
+      "scope": "item",
+      "selector": ".book-author"
+    },
+    "bookUrl": {
+      "attr": "href",
+      "extract": "attr",
+      "scope": "item",
+      "selector": "a.book-link"
+    },
+    "charset": "utf-8",
+    "listSelector": "#search-results .book-card",
+    "method": "GET",
+    "title": {
+      "extract": "text",
+      "scope": "item",
+      "selector": ".book-title a"
+    },
+    "urlTemplate": "https://fixture.example.test/search?q={keyword}"
+  },
+  "toc": {
+    "chapterUrl": {
+      "attr": "href",
+      "extract": "attr",
+      "scope": "self"
+    },
+    "listSelector": "#chapter-list > li > a",
+    "title": {
+      "extract": "text",
+      "scope": "self"
+    }
+  }
+}
