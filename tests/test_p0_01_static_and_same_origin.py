@@ -60,6 +60,10 @@ async def test_p0_01_static_root_subpath_and_same_origin(tmp_path: Path) -> None
 
                 await page.reload(wait_until="networkidle")
                 await page.wait_for_selector('[data-testid="community-entry"]')
+                await page.goto(f"{sub_url}/#/workbench", wait_until="networkidle")
+                local_link = page.get_by_test_id("workbench-local-link")
+                await local_link.wait_for()
+                assert await local_link.get_attribute("href") == "http://127.0.0.1:18420/#/workbench"
                 assert not failed_requests, f"Unexpected HTTP errors on subpath: {failed_requests}"
                 assert not page_errors, f"Unexpected page errors on subpath: {page_errors}"
                 await page.close()

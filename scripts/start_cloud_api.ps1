@@ -24,7 +24,6 @@ $env:BSS_CLOUD_HOST = $HostAddress
 $env:BSS_CLOUD_PORT = "$Port"
 
 Write-Host "Starting BookSource Studio Cloud API at http://${HostAddress}:$Port/api/v1/system/health"
-Write-Host "Database: $($env:BSS_CLOUD_DATABASE_URL)"
 Write-Host "Press Ctrl+C to stop."
 
 & $VenvPython -c @"

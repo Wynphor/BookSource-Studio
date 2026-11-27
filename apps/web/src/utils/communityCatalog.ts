@@ -105,7 +105,10 @@ export interface LoadedCommunityCatalog {
 }
 
 export function isSameOriginEngineMode(): boolean {
-  if (getInMemorySession().token) return true;
+  return Boolean(getInMemorySession().token) || isServedByLocalEngine();
+}
+
+export function isServedByLocalEngine(): boolean {
   if (typeof document === 'undefined') return false;
   return Boolean(document.querySelector('meta[name="booksource-engine-mode"][content="same-origin"]'));
 }

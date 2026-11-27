@@ -4,6 +4,10 @@
     <div data-testid="same-origin-status">
       状态：<strong>{{ statusText }}</strong>
     </div>
+    <p v-if="!localEnginePage">
+      启动本机引擎后，<a href="http://127.0.0.1:18420/#/workbench" data-testid="workbench-local-link">打开本地工作台</a>。
+      <RouterLink to="/">查看启动说明</RouterLink>
+    </p>
     <p v-if="errorText" style="color: #b91c1c;" data-testid="same-origin-error">{{ errorText }}</p>
 
     <div v-if="capabilities" data-testid="capabilities-box">
@@ -336,13 +340,15 @@ import RuleEditorPanel from '../components/workbench/RuleEditorPanel.vue';
 import StageSamplesPanel from '../components/workbench/StageSamplesPanel.vue';
 import {
   fetchVerifiedCommunityFile,
+  isServedByLocalEngine,
   loadAndValidateCommunityIndex,
   type CommunityIndexEntry,
 } from '../utils/communityCatalog';
 
 const route = useRoute();
 
-const statusText = ref('正在连接同源引擎...');
+const localEnginePage = isServedByLocalEngine();
+const statusText = ref(localEnginePage ? '正在连接同源引擎...' : '需要本机引擎');
 const errorText = ref('');
 const capabilities = ref<CapabilitiesResponse | null>(null);
 const busy = ref(false);
@@ -485,6 +491,7 @@ async function handleCreateProject() {
 }
 
 onMounted(async () => {
+  if (!localEnginePage) return;
   try {
     await checkHealth('');
     await bootstrapSameOrigin();
