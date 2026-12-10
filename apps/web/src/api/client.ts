@@ -8,22 +8,70 @@ export type PreviewRuleResponse = components['schemas']['PreviewRuleResponse'];
 export type ValidationResult = components['schemas']['ValidationResult'];
 export type ApiErrorEnvelope = components['schemas']['ApiErrorEnvelope'];
 
+export interface ObservedRedirectHopDto {
+  fromOrigin?: string;
+  toOrigin?: string;
+  fromUrl?: string;
+  toUrl?: string;
+  status?: number;
+  fromMethod?: string;
+  toMethod?: string;
+  bodyPreserved?: boolean;
+  [key: string]: unknown;
+}
+
 export type ProjectSummary = components['schemas']['ProjectSummary'];
-export type StageSnapshotSummary = components['schemas']['StageSnapshotSummary'];
+export type StageSnapshotSummary = Omit<components['schemas']['StageSnapshotSummary'], 'observedRedirects'> & {
+  observedRedirects?: ObservedRedirectHopDto[] | null;
+};
 export type ProjectDetailResponse = components['schemas']['ProjectDetailResponse'];
 export type CreateProjectRequest = components['schemas']['CreateProjectRequest'];
 export type UpdateProjectRequest = components['schemas']['UpdateProjectRequest'];
+export type CharsetEncoding = 'utf-8' | 'gbk';
+export type SampleFormat = 'html' | 'json';
+export type RuleType = 'css_v1' | 'xpath' | 'jsonpath';
+
+export interface SearchRequestSummaryDto {
+  method?: 'GET' | 'POST';
+  url?: string;
+  finalUrl?: string;
+  contentType?: string | null;
+  bodyText?: string | null;
+  bodySha256?: string | null;
+  requestCharset?: string;
+  responseCharset?: string;
+  keywordTarget?: Record<string, string>;
+  displaySummary?: string;
+  statusCode?: number;
+  observedRedirects?: ObservedRedirectHopDto[];
+  replacementCount?: number;
+  [key: string]: unknown;
+}
+
 export type CaptureSnapshotRequest = components['schemas']['CaptureSnapshotRequest'];
-export type CaptureSnapshotResponse = components['schemas']['CaptureSnapshotResponse'];
+export type CaptureSnapshotResponse = Omit<components['schemas']['CaptureSnapshotResponse'], 'searchRequest'> & {
+  searchRequest?: SearchRequestSummaryDto | null;
+};
+export type CaptureSearchRequest = components['schemas']['CaptureSearchRequest'];
 export type SnapshotContentResponse = components['schemas']['SnapshotContentResponse'];
 export type AnalyzeWebsiteRequest = components['schemas']['AnalyzeWebsiteRequest'];
 export type RunChainTestRequest = components['schemas']['RunChainTestRequest'];
-export type TestRunResponse = components['schemas']['TestRunResponse'];
+export type ChainAssertions = components['schemas']['ChainAssertions'];
+export type SaveTestCaseRequest = components['schemas']['SaveTestCaseRequest'];
+export type TestCaseResponse = components['schemas']['TestCaseResponse'];
+export type TestRunResponse = Omit<components['schemas']['TestRunResponse'], 'renderedSearchRequest'> & {
+  renderedSearchRequest?: SearchRequestSummaryDto | null;
+};
 export type CreateRuleVersionRequest = components['schemas']['CreateRuleVersionRequest'];
 export type RuleVersionSummary = components['schemas']['RuleVersionSummary'];
 export type SourceExportRequest = components['schemas']['SourceExportRequest'];
 export type ExportRecordResponse = components['schemas']['ExportRecordResponse'];
+export type ProviderKind = components['schemas']['ProviderKindInfo']['kind'];
+export type ProviderKindInfo = components['schemas']['ProviderKindInfo'];
+export type CredentialStoreStatus = components['schemas']['CredentialStoreStatus'];
 export type UpsertProviderRequest = components['schemas']['UpsertProviderRequest'];
+export type RotateCredentialRequest = components['schemas']['RotateCredentialRequest'];
+export type SetCredentialStoreModeRequest = components['schemas']['SetCredentialStoreModeRequest'];
 export type ProviderSummaryResponse = components['schemas']['ProviderSummaryResponse'];
 export type ConnectionValidationResult = components['schemas']['ConnectionValidationResult'];
 export type UpsertBindingRequest = components['schemas']['UpsertBindingRequest'];
@@ -85,6 +133,28 @@ export type CommunityImportFilePreviewRequest = components['schemas']['Community
 export type CommunityImportFileConfirmRequest = components['schemas']['CommunityImportFileConfirmRequest'];
 export type CommunityUpdateCompareRequest = components['schemas']['CommunityUpdateCompareRequest'];
 export type CommunityUpdateCompareResponse = components['schemas']['CommunityUpdateCompareResponse'];
+export type ContentPageTrace = components['schemas']['ContentPageTrace'];
+export type ContentPaginationReport = components['schemas']['ContentPaginationReport'];
+export type PreviewContinuationSample = components['schemas']['PreviewContinuationSample'];
+export type AutoCaptureContentPagesRequest = components['schemas']['AutoCaptureContentPagesRequest'];
+export type AutoCaptureContentPagesResponse = components['schemas']['AutoCaptureContentPagesResponse'];
+export type DeleteContentPageRequest = components['schemas']['DeleteContentPageRequest'];
+export type CandidateStagePreview = components['schemas']['CandidateStagePreview'];
+export type ExploreListResult = components['schemas']['ExploreListResult'];
+export type ExploreBookChainSummary = components['schemas']['ExploreBookChainSummary'];
+export type InlineStageSampleInput = components['schemas']['InlineStageSampleInput'];
+export type TestExploreRequest = components['schemas']['TestExploreRequest'];
+export type TestExploreResponse = components['schemas']['TestExploreResponse'];
+export type AcquisitionPolicyCapabilities = components['schemas']['AcquisitionPolicyCapabilities'];
+export type RedirectObservation = components['schemas']['RedirectObservation'];
+export type InteractiveProfileSessionDto = components['schemas']['InteractiveProfileSessionDto'];
+export type WebsiteProfileBoundaryDto = components['schemas']['WebsiteProfileBoundaryDto'];
+export type WebsiteProfileStatusResponse = components['schemas']['WebsiteProfileStatusResponse'];
+export type LaunchWebsiteProfileRequest = components['schemas']['LaunchWebsiteProfileRequest'];
+export type LaunchWebsiteProfileResponse = components['schemas']['LaunchWebsiteProfileResponse'];
+export type CloseWebsiteProfileResponse = components['schemas']['CloseWebsiteProfileResponse'];
+export type ClearWebsiteProfileRequest = components['schemas']['ClearWebsiteProfileRequest'];
+export type ClearWebsiteProfileResponse = components['schemas']['ClearWebsiteProfileResponse'];
 
 // Session token lives strictly in JS memory, never in localStorage/sessionStorage/cookies.
 let inMemoryToken: string | null = null;
@@ -103,12 +173,31 @@ export class ApiClientError extends Error {
   readonly status: number;
   readonly code: string;
   readonly fieldPath?: string;
+  readonly step?: string;
+  readonly category?: string;
+  readonly recoveryHint?: string;
+  readonly details?: Record<string, unknown>;
 
-  constructor(status: number, code: string, message: string, fieldPath?: string) {
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    fieldPath?: string,
+    extra?: {
+      step?: string;
+      category?: string;
+      recoveryHint?: string;
+      details?: Record<string, unknown>;
+    },
+  ) {
     super(message);
     this.status = status;
     this.code = code;
     this.fieldPath = fieldPath;
+    this.step = extra?.step;
+    this.category = extra?.category;
+    this.recoveryHint = extra?.recoveryHint;
+    this.details = extra?.details;
   }
 }
 
@@ -116,17 +205,30 @@ async function parseError(resp: Response): Promise<never> {
   let code = `HTTP_${resp.status}`;
   let message = resp.statusText || 'Request failed';
   let fieldPath: string | undefined;
+  let step: string | undefined;
+  let category: string | undefined;
+  let recoveryHint: string | undefined;
+  let details: Record<string, unknown> | undefined;
   try {
     const body = (await resp.json()) as Partial<ApiErrorEnvelope>;
     if (body?.error) {
       code = body.error.code || code;
       message = body.error.message || message;
       fieldPath = body.error.fieldPath ?? undefined;
+      step = body.error.step ?? undefined;
+      category = body.error.category ?? undefined;
+      recoveryHint = body.error.recoveryHint ?? undefined;
+      details = (body.error.details as Record<string, unknown> | null) ?? undefined;
     }
   } catch {
     // ignore non-json error body
   }
-  throw new ApiClientError(resp.status, code, message, fieldPath);
+  throw new ApiClientError(resp.status, code, message, fieldPath, {
+    step,
+    category,
+    recoveryHint,
+    details,
+  });
 }
 
 async function authedRequest<T>(
@@ -198,6 +300,14 @@ export async function validateRule(
   return authedRequest<ValidationResult>('POST', '/api/v1/rules/validate', { spec }, baseUrl, token);
 }
 
+export async function testExplore(
+  payload: TestExploreRequest,
+  baseUrl = inMemoryBaseUrl,
+  token = inMemoryToken,
+): Promise<TestExploreResponse> {
+  return authedRequest<TestExploreResponse>('POST', '/api/v1/rules/explore/test', payload, baseUrl, token);
+}
+
 export async function previewRule(
   payload: PreviewRuleRequest,
   baseUrl = inMemoryBaseUrl,
@@ -218,6 +328,54 @@ export async function getProjectDetail(projectId: string): Promise<ProjectDetail
   return authedRequest<ProjectDetailResponse>('GET', `/api/v1/projects/${encodeURIComponent(projectId)}`);
 }
 
+export type SnapshotRetentionSettings = components['schemas']['SnapshotRetentionSettings'];
+export type SnapshotCleanupPreview = components['schemas']['SnapshotCleanupPreview'];
+export type SnapshotCleanupResult = components['schemas']['SnapshotCleanupResult'];
+
+export function getSnapshotRetention(projectId: string): Promise<SnapshotRetentionSettings> {
+  return authedRequest('GET', `/api/v1/projects/${encodeURIComponent(projectId)}/snapshot-retention`);
+}
+
+export function saveSnapshotRetention(projectId: string, retentionDays: number | null): Promise<SnapshotRetentionSettings> {
+  return authedRequest('PUT', `/api/v1/projects/${encodeURIComponent(projectId)}/snapshot-retention`, { retentionDays });
+}
+
+export function previewSnapshotCleanup(projectId: string): Promise<SnapshotCleanupPreview> {
+  return authedRequest('POST', `/api/v1/projects/${encodeURIComponent(projectId)}/snapshot-cleanup/preview`);
+}
+
+export function confirmSnapshotCleanup(projectId: string, previewId: string): Promise<SnapshotCleanupResult> {
+  return authedRequest('POST', `/api/v1/projects/${encodeURIComponent(projectId)}/snapshot-cleanup/confirm`, { previewId });
+}
+
+export type BackupSampleOption = components['schemas']['BackupSampleOption'];
+export type ProjectBackupResponse = components['schemas']['ProjectBackupResponse'];
+export type ProjectBackupScope = components['schemas']['ProjectBackupScope'];
+export type ProjectRestorePreviewResponse = components['schemas']['ProjectRestorePreviewResponse'];
+
+export function listBackupSamples(projectId: string): Promise<BackupSampleOption[]> {
+  return authedRequest('GET', `/api/v1/projects/${projectId}/backup/samples`);
+}
+
+export function prepareProjectBackup(projectId: string, snapshotIds: string[]): Promise<ProjectBackupResponse> {
+  return authedRequest('POST', `/api/v1/projects/${projectId}/backup`, { snapshotIds });
+}
+
+export function previewProjectRestore(backup: Record<string, unknown>): Promise<ProjectRestorePreviewResponse> {
+  return authedRequest('POST', '/api/v1/projects/restore/preview', { package: backup });
+}
+
+export function confirmProjectRestore(
+  backup: Record<string, unknown>,
+  preview: ProjectRestorePreviewResponse,
+): Promise<components['schemas']['ProjectRestoreResponse']> {
+  return authedRequest('POST', '/api/v1/projects/restore/confirm', {
+    package: backup,
+    targetProjectId: preview.targetProjectId,
+    previewToken: preview.previewToken,
+  });
+}
+
 export async function updateProject(
   projectId: string,
   payload: UpdateProjectRequest,
@@ -232,6 +390,87 @@ export async function captureSnapshot(
   return authedRequest<CaptureSnapshotResponse>(
     'POST',
     `/api/v1/websites/${encodeURIComponent(websiteId)}/capture`,
+    payload,
+  );
+}
+
+export async function captureSearchSnapshot(
+  websiteId: string,
+  payload: CaptureSearchRequest,
+): Promise<CaptureSnapshotResponse> {
+  return authedRequest<CaptureSnapshotResponse>(
+    'POST',
+    `/api/v1/websites/${encodeURIComponent(websiteId)}/capture/search`,
+    payload,
+  );
+}
+
+export async function getWebsiteProfile(websiteId: string): Promise<WebsiteProfileStatusResponse> {
+  return authedRequest<WebsiteProfileStatusResponse>(
+    'GET',
+    `/api/v1/websites/${encodeURIComponent(websiteId)}/profile`,
+  );
+}
+
+export async function launchWebsiteProfile(
+  websiteId: string,
+  payload: LaunchWebsiteProfileRequest,
+): Promise<LaunchWebsiteProfileResponse> {
+  return authedRequest<LaunchWebsiteProfileResponse>(
+    'POST',
+    `/api/v1/websites/${encodeURIComponent(websiteId)}/profile/launch`,
+    payload,
+  );
+}
+
+export async function closeWebsiteProfile(websiteId: string): Promise<CloseWebsiteProfileResponse> {
+  return authedRequest<CloseWebsiteProfileResponse>(
+    'POST',
+    `/api/v1/websites/${encodeURIComponent(websiteId)}/profile/close`,
+  );
+}
+
+export async function clearWebsiteProfile(
+  websiteId: string,
+  payload: ClearWebsiteProfileRequest,
+): Promise<ClearWebsiteProfileResponse> {
+  return authedRequest<ClearWebsiteProfileResponse>(
+    'POST',
+    `/api/v1/websites/${encodeURIComponent(websiteId)}/profile/clear`,
+    payload,
+  );
+}
+
+export async function autoCaptureContentPages(
+  websiteId: string,
+  payload: AutoCaptureContentPagesRequest,
+): Promise<AutoCaptureContentPagesResponse> {
+  return authedRequest<AutoCaptureContentPagesResponse>(
+    'POST',
+    `/api/v1/websites/${encodeURIComponent(websiteId)}/capture/content-pages`,
+    payload,
+  );
+}
+
+export async function removeContentPage(
+  projectId: string,
+  snapshotId: string,
+  payload: DeleteContentPageRequest,
+): Promise<ProjectDetailResponse> {
+  return authedRequest<ProjectDetailResponse>(
+    'DELETE',
+    `/api/v1/projects/${encodeURIComponent(projectId)}/content-pages/${encodeURIComponent(snapshotId)}`,
+    payload,
+  );
+}
+
+export async function clearContentPages(
+  projectId: string,
+  payload: DeleteContentPageRequest,
+): Promise<ProjectDetailResponse> {
+  return authedRequest<ProjectDetailResponse>(
+    'DELETE',
+    `/api/v1/projects/${encodeURIComponent(projectId)}/content-pages`,
     payload,
   );
 }
@@ -257,6 +496,34 @@ export async function runChainTest(payload: RunChainTestRequest): Promise<TestRu
 
 export async function getTestRun(runId: string): Promise<TestRunResponse> {
   return authedRequest<TestRunResponse>('GET', `/api/v1/tests/runs/${encodeURIComponent(runId)}`);
+}
+
+function testCasesPath(projectId: string): string {
+  return `/api/v1/projects/${encodeURIComponent(projectId)}/test-cases`;
+}
+
+export function listTestCases(projectId: string): Promise<TestCaseResponse[]> {
+  return authedRequest('GET', testCasesPath(projectId));
+}
+
+export function createTestCase(projectId: string, payload: SaveTestCaseRequest): Promise<TestCaseResponse> {
+  return authedRequest('POST', testCasesPath(projectId), payload);
+}
+
+export function updateTestCase(
+  projectId: string, caseId: string, payload: components['schemas']['UpdateTestCaseRequest'],
+): Promise<TestCaseResponse> {
+  return authedRequest('PUT', `${testCasesPath(projectId)}/${encodeURIComponent(caseId)}`, payload);
+}
+
+export function deleteTestCase(projectId: string, caseId: string): Promise<void> {
+  return authedRequest('DELETE', `${testCasesPath(projectId)}/${encodeURIComponent(caseId)}`);
+}
+
+export function runTestCase(
+  projectId: string, caseId: string, payload: components['schemas']['RunTestCaseRequest'],
+): Promise<TestRunResponse> {
+  return authedRequest('POST', `${testCasesPath(projectId)}/${encodeURIComponent(caseId)}/runs`, payload);
 }
 
 export async function listVersions(sourceId: string): Promise<RuleVersionSummary[]> {
@@ -292,6 +559,20 @@ export async function getAdapterCapabilities(adapterId: string): Promise<Adapter
   );
 }
 
+export async function getCredentialStoreStatus(): Promise<CredentialStoreStatus> {
+  return authedRequest<CredentialStoreStatus>('GET', '/api/v1/ai/credential-store');
+}
+
+export async function setCredentialStoreMode(
+  payload: SetCredentialStoreModeRequest,
+): Promise<CredentialStoreStatus> {
+  return authedRequest<CredentialStoreStatus>('PUT', '/api/v1/ai/credential-store/mode', payload);
+}
+
+export async function listAiProviderKinds(): Promise<ProviderKindInfo[]> {
+  return authedRequest<ProviderKindInfo[]>('GET', '/api/v1/ai/provider-kinds');
+}
+
 export async function listAiProviders(): Promise<ProviderSummaryResponse[]> {
   return authedRequest<ProviderSummaryResponse[]>('GET', '/api/v1/ai/providers');
 }
@@ -302,6 +583,24 @@ export async function upsertAiProvider(payload: UpsertProviderRequest): Promise<
 
 export async function deleteAiProvider(providerId: string): Promise<void> {
   return authedRequest<void>('DELETE', `/api/v1/ai/providers/${encodeURIComponent(providerId)}`);
+}
+
+export async function rotateProviderCredential(
+  providerId: string,
+  payload: RotateCredentialRequest,
+): Promise<ProviderSummaryResponse> {
+  return authedRequest<ProviderSummaryResponse>(
+    'PUT',
+    `/api/v1/ai/providers/${encodeURIComponent(providerId)}/credential`,
+    payload,
+  );
+}
+
+export async function deleteProviderCredential(providerId: string): Promise<ProviderSummaryResponse> {
+  return authedRequest<ProviderSummaryResponse>(
+    'DELETE',
+    `/api/v1/ai/providers/${encodeURIComponent(providerId)}/credential`,
+  );
 }
 
 export async function validateAiProvider(providerId: string): Promise<ConnectionValidationResult> {

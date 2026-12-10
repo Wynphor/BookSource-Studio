@@ -4,6 +4,7 @@
     <p style="font-size: 0.9em; color: #475569; margin-top: 0;">
       仅允许已保存的不可变正式版本（且该版本绑定快照已通过搜索、详情、目录、正文四段联测及目标适配器能力检查）生成社区投稿包。
       HTML 快照、提取出的章节正文、Cookie、专用 Profile、密钥、本地路径、原始诊断和 AI 历史保留在本机。
+      单页规则可直接提交线上 PR 门禁与 GitHub Pages 构建；若规则启用正文续页（<code>content.pagination</code>），则属于<strong>可本地验证，暂不支持线上发布</strong>（默认 PR / Pages 门禁缺少外部 HTML 复核样本将拒绝无证据分页投稿，仅支持本机配合 <code>--verification-samples</code> 离线校验）。
     </p>
 
     <div v-if="versions.length === 0" data-testid="submission-no-versions">
@@ -107,6 +108,14 @@
 
         <div v-else data-testid="submission-eligible-box">
           <strong style="color: #047857;">发布资格检查通过 · 目标目录：<code>{{ preview.targetDirectory }}</code></strong>
+          <div
+            v-if="preview.onlinePublishSupport === 'LOCAL_VERIFICATION_ONLY'"
+            data-testid="submission-online-scope-notice"
+            style="margin-top: 8px; padding: 8px 10px; border-radius: 6px; background: #fff7ed; border: 1px solid #fdba74; color: #9a3412;"
+          >
+            <strong>可本地验证，暂不支持线上发布：</strong>
+            {{ preview.onlinePublishNote }}
+          </div>
           <div>
             关联联测 Run：<code>{{ preview.matchedTestRunId }}</code> ·
             规则摘要：<code>{{ preview.specSha256 }}</code>

@@ -59,11 +59,22 @@ class CloudProject(CloudBase):
     kind: Mapped[str] = mapped_column(String(32), nullable=False, default="novel")
     revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     import_fingerprint: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    package_sync_baseline_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
 
     websites: Mapped[list[CloudWebsite]] = relationship(back_populates="project", cascade="all, delete-orphan")
     sources: Mapped[list[CloudSourceModel]] = relationship(back_populates="project", cascade="all, delete-orphan")
+
+
+class CloudPackageSyncReceipt(CloudBase):
+    __tablename__ = "project_package_sync_receipts"
+
+    project_id: Mapped[str] = mapped_column(String(36), ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True)
+    confirmation_sha256: Mapped[str] = mapped_column(String(64), primary_key=True)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    appended_version_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    added_snapshot_count: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
 class CloudWebsite(CloudBase):
@@ -217,7 +228,12 @@ class CloudPageSnapshot(CloudBase):
     sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     byte_size: Mapped[int] = mapped_column(Integer, nullable=False)
     encoding: Mapped[str] = mapped_column(String(32), nullable=False, default="utf-8")
+    sample_format: Mapped[str | None] = mapped_column(String(16), nullable=True)
     page_url: Mapped[str] = mapped_column(String(1024), nullable=False, default="")
+    requested_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    request_method: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    request_body_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    observed_redirects_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     input_kind: Mapped[str] = mapped_column(String(32), nullable=False, default="fixture")
     captured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
 
@@ -238,6 +254,33 @@ class CloudRuleSetSample(CloudBase):
 
     rule_set: Mapped[CloudRuleSet] = relationship(back_populates="samples")
     snapshot: Mapped[CloudPageSnapshot] = relationship(back_populates="rule_set_links")
+
+
+class CloudRuleSetContentPage(CloudBase):
+    __tablename__ = "rule_set_content_pages"
+    __table_args__ = (Index("ix_cloud_rule_set_content_pages_snapshot_id", "snapshot_id"),)
+
+    rule_set_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("rule_sets.id", ondelete="CASCADE"), primary_key=True
+    )
+    page_index: Mapped[int] = mapped_column(Integer, primary_key=True)
+    snapshot_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("page_snapshots.id", ondelete="RESTRICT"), nullable=False
+    )
+    requested_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+
+    snapshot: Mapped[CloudPageSnapshot] = relationship()
+
+
+class CloudTestRunPagination(CloudBase):
+    __tablename__ = "test_run_pagination"
+
+    test_run_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("test_runs.id", ondelete="CASCADE"), primary_key=True
+    )
+    content_verification_scope: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    content_page_refs_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    content_pagination_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class CloudJob(CloudBase):
@@ -409,3 +452,14 @@ class CloudImportUpload(CloudBase):
     sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     byte_size: Mapped[int] = mapped_column(Integer, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class CloudStorageCleanupTask(CloudBase):
+    __tablename__ = "cloud_storage_cleanup_tasks"
+    __table_args__ = (Index("ix_cloud_storage_cleanup_tasks_created", "created_at"),)
+
+    storage_key: Mapped[str] = mapped_column(String(512), primary_key=True)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)

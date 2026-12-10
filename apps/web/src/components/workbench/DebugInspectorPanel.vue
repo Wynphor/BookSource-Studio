@@ -56,9 +56,17 @@
             </button>
           </span>
         </div>
-        <div>
+        <div style="word-break: break-all;">
           快照 ID：<code data-testid="debug-snapshot-id">{{ debugResult.snapshot.snapshotId }}</code> ·
-          URL：<code>{{ debugResult.snapshot.pageUrl }}</code> ·
+          URL：<code>{{ debugResult.snapshot.pageUrl }}</code>
+          <span
+            v-if="debugResult.snapshot.requestedUrl && debugResult.snapshot.requestedUrl !== debugResult.snapshot.pageUrl"
+            data-testid="debug-snapshot-requested-url"
+          >
+            · 请求 URL：<code>{{ debugResult.snapshot.requestedUrl }}</code>
+          </span>
+          · 格式：<code data-testid="debug-snapshot-format">{{ debugResult.snapshot.sampleFormat ?? 'html' }}</code>
+          · 编码：<code data-testid="debug-snapshot-encoding">{{ debugResult.snapshot.encoding }}</code> ·
           SHA-256：<code>{{ debugResult.snapshot.sha256.slice(0, 12) }}...</code>
         </div>
       </div>
@@ -87,7 +95,12 @@
           <tbody>
             <tr v-for="hit in (debugResult.fieldHits ?? [])" :key="hit.fieldPath" style="border-bottom: 1px solid #e2e8f0;">
               <td><code>{{ hit.fieldPath }}</code></td>
-              <td><code>{{ hit.scope }} / {{ hit.extract }}{{ hit.attr ? `(${hit.attr})` : '' }} / {{ hit.selector ?? '-' }}</code></td>
+              <td>
+                <code>{{ hit.ruleType ?? 'css_v1' }} / {{ hit.scope }} / {{ hit.extract }}{{ hit.attr ? `(${hit.attr})` : '' }} / {{ hit.selector ?? '-' }}</code>
+                <div v-if="hit.regex" style="font-size: 0.85em; color: #475569; margin-top: 2px;">
+                  regex: <code>/{{ hit.regex.pattern }}/{{ hit.regex.flags || '' }} (g{{ hit.regex.group ?? 0 }})</code>
+                </div>
+              </td>
               <td><strong>{{ hit.status }}</strong></td>
               <td>{{ hit.matchedCount }}</td>
               <td><code>{{ (hit.matchedPaths ?? []).join(' | ') || '-' }}</code></td>
@@ -104,6 +117,22 @@
         </li>
       </ul>
 
+      <div v-if="debugResult.pagination" class="card" style="margin-bottom: 8px;" data-testid="stage-debug-pagination">
+        <div>
+          <strong>正文分页调试轨迹：</strong>
+          范围 <code>{{ debugResult.pagination.verificationScope }}</code> ·
+          已合并 {{ debugResult.pagination.pagesMerged }} 页 ·
+          停止原因 <code>{{ debugResult.pagination.stopReason }}</code>
+        </div>
+        <ol v-if="(debugResult.pagination.pages ?? []).length > 0" style="margin: 4px 0 0 18px;">
+          <li v-for="p in debugResult.pagination.pages" :key="`${p.pageIndex}-${p.pageUrl}`">
+            第 {{ p.pageIndex }} 页 [{{ p.status }}] <code>{{ p.pageUrl }}</code>
+            <span v-if="p.bodyCharacters > 0"> ({{ p.bodyCharacters }} 字符)</span>
+            <span v-if="p.stopReason"> · <code>{{ p.stopReason }}</code></span>
+          </li>
+        </ol>
+      </div>
+
       <div v-if="domTree" class="card" data-testid="html-dom-tree">
         <div style="margin-bottom: 6px;">
           <strong>HTML 结构树（安全纯文本视图）</strong> ·
@@ -117,6 +146,9 @@
             :depth="0"
             :highlighted-paths="highlightedPaths"
           />
+          <div v-else-if="debugResult.snapshot.sampleFormat === 'json'">
+            JSON 样本无 HTML DOM 树（请参考上方字段命中路径与提取预览）。
+          </div>
           <div v-else>无可展示的 DOM 根节点。</div>
         </div>
       </div>

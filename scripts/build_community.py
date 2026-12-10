@@ -52,6 +52,12 @@ def main(argv: list[str] | None = None) -> int:
         help="Explicitly allow building without a baseline (only for initial catalog bootstrap).",
     )
     parser.add_argument(
+        "--verification-samples",
+        type=Path,
+        default=None,
+        help="Optional external private verification samples JSON map (never stored inside community/submissions/).",
+    )
+    parser.add_argument(
         "--write-state",
         type=Path,
         default=None,
@@ -80,6 +86,7 @@ def main(argv: list[str] | None = None) -> int:
         candidate_state_path=args.candidate_state,
         baseline_index_path=args.baseline_index,
         allow_empty_baseline=args.allow_empty_baseline,
+        verification_samples_path=args.verification_samples,
     )
     if not validation.ok:
         if args.json:
@@ -104,6 +111,7 @@ def main(argv: list[str] | None = None) -> int:
                 candidate_state_path=args.candidate_state,
                 baseline_index_path=args.baseline_index,
                 allow_empty_baseline=args.allow_empty_baseline,
+                verification_samples_path=args.verification_samples,
             )
             res_b = build_community_catalog(
                 args.community_dir,
@@ -112,6 +120,7 @@ def main(argv: list[str] | None = None) -> int:
                 candidate_state_path=args.candidate_state,
                 baseline_index_path=args.baseline_index,
                 allow_empty_baseline=args.allow_empty_baseline,
+                verification_samples_path=args.verification_samples,
             )
             files_a = [(f.path, f.sha256, f.byteSize) for f in res_a.files]
             files_b = [(f.path, f.sha256, f.byteSize) for f in res_b.files]
@@ -127,6 +136,7 @@ def main(argv: list[str] | None = None) -> int:
         candidate_state_path=args.candidate_state,
         baseline_index_path=args.baseline_index,
         allow_empty_baseline=args.allow_empty_baseline,
+        verification_samples_path=args.verification_samples,
         write_state_path=args.write_state,
         sync_web_public_dir=sync_dir,
     )

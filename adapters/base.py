@@ -24,6 +24,16 @@ class AdapterCapabilities(BaseModel):
     httpMethods: list[str]
     charsets: list[str]
     stages: list[str]
+    contentPagination: bool = False
+    explore: bool = False
+    xpath: bool = False
+    jsonpath: bool = False
+    regexPostProcess: bool = False
+    crossOriginSearch: bool = False
+    postFormSearch: bool = False
+    gbkGetRequestEncoding: bool = False
+    gbkPostRequestEncoding: bool = False
+    responseCharsetOverride: bool = False
 
 
 class AdapterCheckResult(BaseModel):
@@ -35,6 +45,7 @@ class AdapterCheckResult(BaseModel):
     adapterId: str
     targetVersion: str
     diagnostics: list[Diagnostic] = Field(default_factory=list)
+    verificationScope: str | None = None
 
 
 class ExportArtifact(BaseModel):

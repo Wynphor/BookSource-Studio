@@ -9,7 +9,8 @@ import re
 from typing import Any
 from urllib.parse import urlparse
 
-from core.css_subset import SelectorValidationError, _split_top_level_commas, validate_css_selector
+from core.css_subset import SelectorValidationError, _split_top_level_commas, origin_of, validate_css_selector
+from core.runner import PageSample, normalize_observed_redirects
 from core.source_spec import Diagnostic, FieldRule, SourceSpec
 
 from .base import AdapterCapabilities, AdapterCheckResult, AdapterExportError, ExportArtifact
@@ -21,7 +22,11 @@ CODE_NOVEL_SUPPORTED_TARGETS = ["0.7.4"]
 
 _DOMAIN_RE = re.compile(r"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$", re.IGNORECASE)
 _FORBIDDEN_KEY_RE = re.compile(
-    r'"(?:script|javascript|eval|headers?|cookies?|authorization|password|command)"\s*:',
+    r'"(?:script|javascript|eval|headers?|cookies?|authorization|password|token|secret|command)"\s*:',
+    re.IGNORECASE,
+)
+_FORBIDDEN_FORM_FIELD_RE = re.compile(
+    r"^(?:script|javascript|eval|headers?|cookies?|authorization|password|token|secret|command)$",
     re.IGNORECASE,
 )
 
@@ -68,6 +73,12 @@ def _selector_targets_anchor(selector: str) -> bool:
 def _resolve_toc_chapter_selector(spec: SourceSpec) -> tuple[str | None, list[Diagnostic]]:
     title_rule = spec.toc.title
     url_rule = spec.toc.chapterUrl
+    if (
+        spec.toc.effective_list_rule_type() != "css_v1"
+        or title_rule.effective_rule_type() != "css_v1"
+        or url_rule.effective_rule_type() != "css_v1"
+    ):
+        return None, []
 
     # Pinned Code Novel Reader (v0.7.4 src/adapters.ts) runs:
     #   selected = $(source.catalog.chapterSelector)
@@ -150,13 +161,30 @@ class CodeNovelReaderAdapter:
             upstreamRef=CODE_NOVEL_UPSTREAM_REF,
             contentKinds=["novel"],
             selectors=["css_v1"],
-            httpMethods=["GET"],
-            charsets=["utf-8"],
+            httpMethods=["GET", "POST"],
+            charsets=["utf-8", "gbk"],
             stages=["search", "catalog", "chapter"],
+            contentPagination=False,
+            xpath=False,
+            jsonpath=False,
+            regexPostProcess=False,
+            crossOriginSearch=True,
+            postFormSearch=True,
+            gbkGetRequestEncoding=False,
+            gbkPostRequestEncoding=True,
+            responseCharsetOverride=False,
         )
 
-    def check(self, spec: SourceSpec, target_version: str = "0.7.4") -> AdapterCheckResult:
+    def check(
+        self,
+        spec: SourceSpec,
+        target_version: str = "0.7.4",
+        *,
+        search_sample: PageSample | None = None,
+        search_observed_redirects: list[dict[str, Any]] | None = None,
+    ) -> AdapterCheckResult:
         diagnostics: list[Diagnostic] = []
+        verification_scope: str | None = None
 
         if target_version not in CODE_NOVEL_SUPPORTED_TARGETS:
             diagnostics.append(
@@ -180,27 +208,127 @@ class CodeNovelReaderAdapter:
                 )
             )
 
-        if spec.search.method != "GET":
+        if spec.search.method not in ("GET", "POST"):
             diagnostics.append(
                 Diagnostic(
                     severity="error",
                     category="adapter",
                     code="UNSUPPORTED_HTTP_METHOD",
-                    message="CodeNovelReaderAdapter v1 only exports GET search requests.",
+                    message="CodeNovelReaderAdapter only exports GET or POST search requests.",
                     fieldPath="search.method",
                 )
             )
 
-        if spec.search.charset != "utf-8":
+        if spec.search.charset not in ("utf-8", "gbk"):
             diagnostics.append(
                 Diagnostic(
                     severity="error",
                     category="adapter",
                     code="UNSUPPORTED_CHARSET",
-                    message="CodeNovelReaderAdapter v1 only supports utf-8 charset.",
+                    message="CodeNovelReaderAdapter only supports utf-8 or gbk search request charsets.",
                     fieldPath="search.charset",
                 )
             )
+
+        if spec.search.method == "GET" and spec.search.charset == "gbk":
+            diagnostics.append(
+                Diagnostic(
+                    severity="error",
+                    category="adapter",
+                    code="ADAPTER_CNR_GET_CHARSET_UNSUPPORTED",
+                    message=(
+                        f"Code Novel Reader {CODE_NOVEL_SUPPORTED_TARGETS[0]} ({CODE_NOVEL_UPSTREAM_REF}) "
+                        "hardcodes encodeURIComponent() (UTF-8 only) for GET search.url in src/source-rules.ts:218 "
+                        "and ignores search.charset on GET requests; only POST form search supports gbk request encoding."
+                    ),
+                    fieldPath="search.charset",
+                )
+            )
+
+        if spec.search.method == "POST":
+            if not spec.search.formFields:
+                diagnostics.append(
+                    Diagnostic(
+                        severity="error",
+                        category="adapter",
+                        code="ADAPTER_CNR_POST_FORM_REQUIRED",
+                        message=(
+                            f"Code Novel Reader {CODE_NOVEL_SUPPORTED_TARGETS[0]} (src/source-rules.ts:96) requires "
+                            "non-empty search.form when search.method is POST."
+                        ),
+                        fieldPath="search.formFields",
+                    )
+                )
+            else:
+                if len(spec.search.formFields) > 20:
+                    diagnostics.append(
+                        Diagnostic(
+                            severity="error",
+                            category="adapter",
+                            code="ADAPTER_CNR_FORM_LIMIT_EXCEEDED",
+                            message=(
+                                f"Code Novel Reader {CODE_NOVEL_SUPPORTED_TARGETS[0]} (src/source-rules.ts:90) allows "
+                                f"at most 20 search.form fields (got {len(spec.search.formFields)})."
+                            ),
+                            fieldPath="search.formFields",
+                        )
+                    )
+                seen_form_names: set[str] = set()
+                for idx, field in enumerate(spec.search.formFields):
+                    if len(field.name) > 100:
+                        diagnostics.append(
+                            Diagnostic(
+                                severity="error",
+                                category="adapter",
+                                code="ADAPTER_CNR_FORM_LIMIT_EXCEEDED",
+                                message=(
+                                    f"Code Novel Reader {CODE_NOVEL_SUPPORTED_TARGETS[0]} (src/source-rules.ts:90) limits "
+                                    "search.form key length to 100 characters."
+                                ),
+                                fieldPath=f"search.formFields[{idx}].name",
+                            )
+                        )
+                    if len(field.value) > 500:
+                        diagnostics.append(
+                            Diagnostic(
+                                severity="error",
+                                category="adapter",
+                                code="ADAPTER_CNR_FORM_LIMIT_EXCEEDED",
+                                message=(
+                                    f"Code Novel Reader {CODE_NOVEL_SUPPORTED_TARGETS[0]} (src/source-rules.ts:91) limits "
+                                    "search.form value length to 500 characters."
+                                ),
+                                fieldPath=f"search.formFields[{idx}].value",
+                            )
+                        )
+                    if field.name in seen_form_names:
+                        diagnostics.append(
+                            Diagnostic(
+                                severity="error",
+                                category="adapter",
+                                code="ADAPTER_CNR_DUPLICATE_FORM_FIELD",
+                                message=(
+                                    f"Code Novel Reader {CODE_NOVEL_SUPPORTED_TARGETS[0]} represents search.form as a JSON "
+                                    f"object and cannot represent duplicate field name '{field.name}'."
+                                ),
+                                fieldPath=f"search.formFields[{idx}].name",
+                            )
+                        )
+                    else:
+                        seen_form_names.add(field.name)
+                    if _FORBIDDEN_FORM_FIELD_RE.match(field.name.strip()):
+                        diagnostics.append(
+                            Diagnostic(
+                                severity="error",
+                                category="adapter",
+                                code="ADAPTER_CNR_FORBIDDEN_FORM_FIELD",
+                                message=(
+                                    f"Code Novel Reader {CODE_NOVEL_SUPPORTED_TARGETS[0]} (src/source-rules.ts:58,91) "
+                                    f"rejects form field name '{field.name}' as a forbidden script/header/credential key."
+                                ),
+                                fieldPath=f"search.formFields[{idx}].name",
+                            )
+                        )
 
         hostname = urlparse(spec.baseUrl).hostname
         if not _is_valid_domain(hostname):
@@ -216,6 +344,23 @@ class CodeNovelReaderAdapter:
                 )
             )
 
+        base_origin = origin_of(spec.baseUrl)
+        if spec.search.allowedOrigin is not None:
+            search_hostname = urlparse(spec.search.allowedOrigin).hostname
+            if not _is_valid_domain(search_hostname):
+                diagnostics.append(
+                    Diagnostic(
+                        severity="error",
+                        category="adapter",
+                        code="ADAPTER_UNSUPPORTED_DOMAIN",
+                        message=(
+                            f"Code Novel Reader domains[] requires search.allowedOrigin to use a valid public DNS "
+                            f"hostname (got '{search_hostname}')."
+                        ),
+                        fieldPath="search.allowedOrigin",
+                    )
+                )
+
         # Structural check 1: detail and TOC must share the same page (no detail.tocUrl).
         if spec.detail.tocUrl is not None:
             diagnostics.append(
@@ -228,6 +373,22 @@ class CodeNovelReaderAdapter:
                         "and detail + catalog must live on the same page."
                     ),
                     fieldPath="detail.tocUrl",
+                )
+            )
+
+        # Structural check 1b: v0.7.4 custom NovelSource does not execute intra-chapter pagination.
+        if spec.content.pagination is not None:
+            diagnostics.append(
+                Diagnostic(
+                    severity="error",
+                    category="adapter",
+                    code="ADAPTER_CONTENT_PAGINATION_UNSUPPORTED",
+                    message=(
+                        "Code Novel Reader v0.7.4 NovelSourceChapterRule has no nextContentUrl/pagination field "
+                        "(loadChapter skips pagination when a custom NovelSource is active); exporting "
+                        "content.pagination would silently drop continuation pages."
+                    ),
+                    fieldPath="content.pagination",
                 )
             )
 
@@ -276,6 +437,8 @@ class CodeNovelReaderAdapter:
             ("search.bookUrl", spec.search.bookUrl),
             ("toc.chapterUrl", spec.toc.chapterUrl),
         ):
+            if url_rule.effective_rule_type() != "css_v1":
+                continue
             if url_rule.extract != "attr" or url_rule.attr != "href":
                 diagnostics.append(
                     Diagnostic(
@@ -295,22 +458,142 @@ class CodeNovelReaderAdapter:
         if toc_diags:
             diagnostics.extend(toc_diags)
 
-        # Validate CSS selectors across all mapped fields.
+        # Structural check 5: Code Novel Reader v0.7.4 supports CSS selectors (cheerio) ONLY — block XPath, JSONPath, and Regex.
+        for list_fp, list_rt in (
+            ("search.listRuleType", spec.search.effective_list_rule_type()),
+            ("toc.listRuleType", spec.toc.effective_list_rule_type()),
+        ):
+            if list_rt == "xpath":
+                diagnostics.append(
+                    Diagnostic(
+                        severity="error",
+                        category="adapter",
+                        code="ADAPTER_CNR_XPATH_UNSUPPORTED",
+                        message=(
+                            f"Code Novel Reader {CODE_NOVEL_SUPPORTED_TARGETS[0]} ({CODE_NOVEL_UPSTREAM_REF}, "
+                            "src/source-rules.ts:26-40) only supports CSS selectors (cheerio); XPath is unsupported."
+                        ),
+                        fieldPath=list_fp,
+                    )
+                )
+            elif list_rt == "jsonpath":
+                diagnostics.append(
+                    Diagnostic(
+                        severity="error",
+                        category="adapter",
+                        code="ADAPTER_CNR_JSONPATH_UNSUPPORTED",
+                        message=(
+                            f"Code Novel Reader {CODE_NOVEL_SUPPORTED_TARGETS[0]} ({CODE_NOVEL_UPSTREAM_REF}, "
+                            "src/source-rules.ts:26-40) only supports HTML CSS selectors; JSONPath is unsupported."
+                        ),
+                        fieldPath=list_fp,
+                    )
+                )
+
+        all_mapped_rules: list[tuple[str, FieldRule | None]] = [
+            ("search.title", spec.search.title),
+            ("search.bookUrl", spec.search.bookUrl),
+            ("search.author", spec.search.author),
+            ("detail.title", spec.detail.title),
+            ("detail.author", spec.detail.author),
+            ("toc.title", spec.toc.title),
+            ("toc.chapterUrl", spec.toc.chapterUrl),
+            ("content.body", spec.content.body),
+            ("content.title", spec.content.title),
+        ]
+        for fp, rule in all_mapped_rules:
+            if rule is None:
+                continue
+            rt = rule.effective_rule_type()
+            if rt == "xpath":
+                diagnostics.append(
+                    Diagnostic(
+                        severity="error",
+                        category="adapter",
+                        code="ADAPTER_CNR_XPATH_UNSUPPORTED",
+                        message=(
+                            f"Code Novel Reader {CODE_NOVEL_SUPPORTED_TARGETS[0]} ({CODE_NOVEL_UPSTREAM_REF}, "
+                            "src/source-rules.ts:26-40) only supports CSS selectors; XPath is unsupported."
+                        ),
+                        fieldPath=f"{fp}.ruleType",
+                    )
+                )
+            elif rt == "jsonpath":
+                diagnostics.append(
+                    Diagnostic(
+                        severity="error",
+                        category="adapter",
+                        code="ADAPTER_CNR_JSONPATH_UNSUPPORTED",
+                        message=(
+                            f"Code Novel Reader {CODE_NOVEL_SUPPORTED_TARGETS[0]} ({CODE_NOVEL_UPSTREAM_REF}, "
+                            "src/source-rules.ts:26-40) only supports HTML CSS selectors; JSONPath is unsupported."
+                        ),
+                        fieldPath=f"{fp}.ruleType",
+                    )
+                )
+            if rule.regex is not None:
+                diagnostics.append(
+                    Diagnostic(
+                        severity="error",
+                        category="adapter",
+                        code="ADAPTER_CNR_REGEX_UNSUPPORTED",
+                        message=(
+                            f"Code Novel Reader {CODE_NOVEL_SUPPORTED_TARGETS[0]} ({CODE_NOVEL_UPSTREAM_REF}) "
+                            "has no post-extraction regex matching/grouping rule; regex post-processing is unsupported."
+                        ),
+                        fieldPath=f"{fp}.regex",
+                    )
+                )
+
+        # Validate CSS selectors across all mapped css_v1 fields.
         selectors_to_check: list[tuple[str, str | None]] = [
-            ("search.listSelector", spec.search.listSelector),
-            ("search.title", _resolve_search_selector(spec.search.listSelector, spec.search.title)),
-            ("search.bookUrl", _resolve_search_selector(spec.search.listSelector, spec.search.bookUrl)),
+            (
+                "search.listSelector",
+                spec.search.listSelector if spec.search.effective_list_rule_type() == "css_v1" else None,
+            ),
+            (
+                "search.title",
+                _resolve_search_selector(spec.search.listSelector, spec.search.title)
+                if spec.search.title.effective_rule_type() == "css_v1"
+                and (spec.search.title.scope != "self" or spec.search.effective_list_rule_type() == "css_v1")
+                else None,
+            ),
+            (
+                "search.bookUrl",
+                _resolve_search_selector(spec.search.listSelector, spec.search.bookUrl)
+                if spec.search.bookUrl.effective_rule_type() == "css_v1"
+                and (spec.search.bookUrl.scope != "self" or spec.search.effective_list_rule_type() == "css_v1")
+                else None,
+            ),
             (
                 "search.author",
                 _resolve_search_selector(spec.search.listSelector, spec.search.author)
                 if spec.search.author is not None
+                and spec.search.author.effective_rule_type() == "css_v1"
+                and (spec.search.author.scope != "self" or spec.search.effective_list_rule_type() == "css_v1")
                 else None,
             ),
-            ("detail.title", spec.detail.title.selector),
-            ("detail.author", spec.detail.author.selector if spec.detail.author is not None else None),
+            (
+                "detail.title",
+                spec.detail.title.selector if spec.detail.title.effective_rule_type() == "css_v1" else None,
+            ),
+            (
+                "detail.author",
+                spec.detail.author.selector
+                if spec.detail.author is not None and spec.detail.author.effective_rule_type() == "css_v1"
+                else None,
+            ),
             ("toc.listSelector", chapter_selector),
-            ("content.body", spec.content.body.selector),
-            ("content.title", spec.content.title.selector if spec.content.title is not None else None),
+            (
+                "content.body",
+                spec.content.body.selector if spec.content.body.effective_rule_type() == "css_v1" else None,
+            ),
+            (
+                "content.title",
+                spec.content.title.selector
+                if spec.content.title is not None and spec.content.title.effective_rule_type() == "css_v1"
+                else None,
+            ),
         ]
         for fp, sel in selectors_to_check:
             if not sel:
@@ -329,6 +612,63 @@ class CodeNovelReaderAdapter:
                 )
 
         # Non-blocking warnings for optional metadata omitted or dropped by target format.
+        if (
+            spec.search.allowedOrigin is not None
+            and base_origin is not None
+            and spec.search.allowedOrigin != base_origin
+        ):
+            diagnostics.append(
+                Diagnostic(
+                    severity="warning",
+                    category="adapter",
+                    code="ADAPTER_CNR_DOMAIN_SCOPE_WIDENED",
+                    message=(
+                        f"Code Novel Reader {CODE_NOVEL_SUPPORTED_TARGETS[0]} ({CODE_NOVEL_UPSTREAM_REF}) enforces "
+                        "domains[] globally across search, catalog, and chapter (matching subdomains and both "
+                        "http/https) rather than restricting the extra origin to search only, and rejects cross-origin "
+                        "307/308 POST redirects (src/net.ts:350)."
+                    ),
+                    fieldPath="search.allowedOrigin",
+                )
+            )
+        if spec.search.responseCharset == "gbk":
+            diagnostics.append(
+                Diagnostic(
+                    severity="warning",
+                    category="adapter",
+                    code="ADAPTER_RESPONSE_CHARSET_AUTO_DETECTED",
+                    message=(
+                        f"Code Novel Reader {CODE_NOVEL_SUPPORTED_TARGETS[0]} ({CODE_NOVEL_UPSTREAM_REF}) does not "
+                        "accept a declarative response charset override; src/net.ts:84-111,355-357 auto-detects "
+                        "GBK/GB18030 via HTTP Content-Type -> HTML <meta charset> -> strict-UTF-8 fallback to gb18030."
+                    ),
+                    fieldPath="search.responseCharset",
+                )
+            )
+        if spec.responseCharset == "gbk":
+            diagnostics.append(
+                Diagnostic(
+                    severity="warning",
+                    category="adapter",
+                    code="ADAPTER_RESPONSE_CHARSET_AUTO_DETECTED",
+                    message=(
+                        f"Code Novel Reader {CODE_NOVEL_SUPPORTED_TARGETS[0]} ({CODE_NOVEL_UPSTREAM_REF}) does not "
+                        "accept a declarative response charset override across stages; src/net.ts:84-111,355-357 "
+                        "auto-detects GBK/GB18030 via HTTP Content-Type -> HTML <meta charset> -> strict-UTF-8 fallback to gb18030."
+                    ),
+                    fieldPath="responseCharset",
+                )
+            )
+        if spec.explore is not None:
+            diagnostics.append(
+                Diagnostic(
+                    severity="warning",
+                    category="adapter",
+                    code="OPTIONAL_FIELD_DROPPED_BY_TARGET",
+                    message="Code Novel Reader v0.7.4 has no explore/discovery channel; explore will be omitted on export.",
+                    fieldPath="explore",
+                )
+            )
         if spec.detail.description is not None:
             diagnostics.append(
                 Diagnostic(
@@ -364,22 +704,89 @@ class CodeNovelReaderAdapter:
                     )
                 )
 
+        if spec.search.method == "POST":
+            redirects: list[dict[str, Any]] | None
+            if search_observed_redirects is not None:
+                redirects = normalize_observed_redirects(search_observed_redirects)
+            elif search_sample is not None:
+                redirects = normalize_observed_redirects(search_sample.observedRedirects)
+            else:
+                redirects = None
+
+            if redirects is None:
+                verification_scope = "STATIC_RULE_ONLY_REDIRECT_UNVERIFIED"
+                diagnostics.append(
+                    Diagnostic(
+                        severity="warning",
+                        category="adapter",
+                        code="ADAPTER_CNR_POST_REDIRECT_UNVERIFIED",
+                        message=(
+                            f"No observed HTTP redirect trace is bound to this POST search spec; compatibility is "
+                            f"verified for static rules only and Code Novel Reader {CODE_NOVEL_SUPPORTED_TARGETS[0]} "
+                            f"({CODE_NOVEL_UPSTREAM_REF}, src/net.ts:350) cross-origin 307/308 POST redirect rejection "
+                            "remains unverified."
+                        ),
+                        fieldPath="search.urlTemplate",
+                    )
+                )
+            else:
+                verification_scope = "OBSERVED_REDIRECTS_VERIFIED"
+                for hop in redirects:
+                    if (
+                        hop["status"] in (307, 308)
+                        and hop["fromMethod"] == "POST"
+                        and hop["toMethod"] == "POST"
+                        and hop["bodyPreserved"] is True
+                        and hop["fromOrigin"] != hop["toOrigin"]
+                    ):
+                        diagnostics.append(
+                            Diagnostic(
+                                severity="error",
+                                category="adapter",
+                                code="ADAPTER_CNR_CROSS_ORIGIN_POST_REDIRECT_UNSUPPORTED",
+                                message=(
+                                    f"Observed HTTP {hop['status']} POST redirect from '{hop['fromOrigin']}' to "
+                                    f"'{hop['toOrigin']}' preserves POST body across origins. Pinned Code Novel Reader "
+                                    f"{CODE_NOVEL_SUPPORTED_TARGETS[0]} ({CODE_NOVEL_UPSTREAM_REF}, src/net.ts:350) "
+                                    "explicitly rejects cross-origin 307/308 POST form redirects."
+                                ),
+                                fieldPath="search.urlTemplate",
+                            )
+                        )
+                        break
+
         has_errors = any(d.severity == "error" for d in diagnostics)
         return AdapterCheckResult(
             ok=not has_errors,
             adapterId="code-novel-reader",
             targetVersion=target_version,
             diagnostics=diagnostics,
+            verificationScope=verification_scope,
         )
 
-    def export(self, spec: SourceSpec, target_version: str = "0.7.4") -> ExportArtifact:
-        check_res = self.check(spec, target_version)
+    def export(
+        self,
+        spec: SourceSpec,
+        target_version: str = "0.7.4",
+        *,
+        search_sample: PageSample | None = None,
+        search_observed_redirects: list[dict[str, Any]] | None = None,
+    ) -> ExportArtifact:
+        check_res = self.check(
+            spec,
+            target_version,
+            search_sample=search_sample,
+            search_observed_redirects=search_observed_redirects,
+        )
         if not check_res.ok:
             raise AdapterExportError(check_res)
 
-        hostname = (urlparse(spec.baseUrl).hostname or "").strip().lower()
-        domains = [hostname]
-        derived_id = f"custom-{hashlib.sha1(f'{spec.name}:{hostname}'.encode('utf-8')).hexdigest()[:16]}"
+        base_host = (urlparse(spec.baseUrl).hostname or "").strip().lower()
+        search_host = (
+            urlparse(spec.search.allowedOrigin or spec.search.urlTemplate.replace("{keyword}", "probe")).hostname or ""
+        ).strip().lower()
+        domains = [base_host] if (not search_host or search_host == base_host) else [base_host, search_host]
+        derived_id = f"custom-{hashlib.sha1(f'{spec.name}:{','.join(domains)}'.encode('utf-8')).hexdigest()[:16]}"
 
         chapter_selector, _ = _resolve_toc_chapter_selector(spec)
         assert chapter_selector is not None
@@ -387,14 +794,26 @@ class CodeNovelReaderAdapter:
         assert spec.content.body.selector is not None
         assert spec.detail.title.selector is not None
 
-        search_obj: dict[str, Any] = {
-            "url": spec.search.urlTemplate,
-            "method": "GET",
-            "charset": "utf-8",
-            "resultSelector": spec.search.listSelector,
-            "titleSelector": _resolve_search_selector(spec.search.listSelector, spec.search.title),
-            "urlSelector": _resolve_search_selector(spec.search.listSelector, spec.search.bookUrl),
-        }
+        if spec.search.method == "POST":
+            assert spec.search.formFields is not None
+            search_obj: dict[str, Any] = {
+                "url": spec.search.urlTemplate,
+                "method": "POST",
+                "form": {f.name: f.value for f in spec.search.formFields},
+                "charset": spec.search.charset,
+                "resultSelector": spec.search.listSelector,
+                "titleSelector": _resolve_search_selector(spec.search.listSelector, spec.search.title),
+                "urlSelector": _resolve_search_selector(spec.search.listSelector, spec.search.bookUrl),
+            }
+        else:
+            search_obj = {
+                "url": spec.search.urlTemplate,
+                "method": "GET",
+                "charset": spec.search.charset,
+                "resultSelector": spec.search.listSelector,
+                "titleSelector": _resolve_search_selector(spec.search.listSelector, spec.search.title),
+                "urlSelector": _resolve_search_selector(spec.search.listSelector, spec.search.bookUrl),
+            }
         if spec.search.author is not None:
             search_obj["authorSelector"] = _resolve_search_selector(spec.search.listSelector, spec.search.author)
 

@@ -12,14 +12,20 @@ Local Engine 默认只监听 `127.0.0.1`，工作台使用同一来源。API 约
 
 ## 手动 AI Provider
 
-用户明确配置 Provider、端点、模型、超时和任务绑定。P0 用无密钥的受控模拟服务验证契约，P1 先实现一种 OpenAI-compatible 接口。支持列表随适配器扩展到原讨论提到的其他提供方。模型密钥仅交给本地引擎的凭据端口，调用记录保存用量、延迟、状态及脱敏诊断。
+用户明确配置 Provider、协议类型、端点、模型、超时和任务绑定。P0 用无密钥的受控模拟服务验证契约，P1 实现 OpenAI-compatible 接口；第 4 项第 3 批进一步接通 **Windows 系统凭据管理器（`advapi32.dll` `CredWriteW`/`CredReadW`/`CredDeleteW`/`CredEnumerateW`）** 与原生多协议适配器。SQLite `ai_providers` 仅保存元数据和凭据引用（`credential_ref`），密钥从不落库、从不回显于 API 响应/日志/项目包/社区投稿，并支持工作台写入、轮换、删除与历史未录入密钥重新录入；当系统凭据后端不可用时不静默降级，而是显式告警并返回 `CREDENTIAL_STORE_UNAVAILABLE`，需由用户主动切换至 `session_memory`（仅当前引擎进程有效）。
+
+| Provider 类型 (`kind`) | 协议与端点 | 鉴权方式 | 模型列表与手填策略 | 关键错误映射与结构化解析 |
+| --- | --- | --- | --- | --- |
+| `openai_compatible` | `/v1/models`、`POST /v1/chat/completions` | `Authorization: Bearer <key>` | 支持 `GET /v1/models`；网关返回 404/405/501 时报 `PROVIDER_LIST_MODELS_UNSUPPORTED` 并保留手填模型名 | 401/403→`AI_AUTH_ERROR`，429→`AI_RATE_LIMITED`，503/529→`AI_PROVIDER_OVERLOADED`，超时→`AI_TIMEOUT`，解析文本并按 `SourceSpec` / 审查 / 补丁 Schema 校验 |
+| `anthropic` | 原生 `/v1/models`、`POST /v1/messages` | `x-api-key: <key>` + `anthropic-version: 2023-06-01`（不发 `Bearer`） | 支持 `GET /v1/models`；代理未开放模型列表时允许直接手填 Claude 模型名 | 映射 `authentication_error` / `permission_error` / `rate_limit_error` / `overloaded_error`，拼接 `content[type="text"]` 并按 `input_tokens`/`output_tokens` 统计用量 |
+| `gemini` | 原生 `GET /v1beta/models`、`POST /v1beta/models/{model}:generateContent` | `x-goog-api-key: <key>` 请求头（严禁放入 URL `?key=` 参数） | 支持 `GET /v1beta/models`（自动过滤支持 `generateContent` 并剥离 `models/` 前缀），同时允许手填模型名 | 传递 `systemInstruction` 与 `generationConfig.responseMimeType="application/json"`；映射 `UNAUTHENTICATED` / `RESOURCE_EXHAUSTED` / `UNAVAILABLE`，读取 `usageMetadata` |
 
 | 契约 | 行为 |
 | --- | --- |
-| `validate_connection(config)` | 使用显式用户操作验证连接，返回可诊断结果与能力。 |
-| `generate(request)` | 按任务绑定发送用户预览过的最小页面片段、规则和结构化报错。返回候选 JSON 与用量。 |
-| `list_models()` | 在 Provider 支持的情况下提供选项，允许用户直接填写已知模型名。 |
-| `estimate_usage()` | 可选提供预算估计，以实际返回用量记录调用。 |
+| `validate_connection(config)` | 使用显式用户操作按所属协议验证连接并列举模型，缺失密钥直接阻断 `AI_CREDENTIAL_MISSING` / `CREDENTIAL_STORE_UNAVAILABLE`。 |
+| `generate(request)` / `review_rules` / `repair_rules` | 按 `rule_candidate` / `rule_review` / `rule_repair` 任务绑定派遣至对应原生协议；发送预览绑定 Provider、协议类型、端点、模型与载荷，任一项变更或删除凭据后旧确认失效（`AI_PREVIEW_STALE` / `AI_CREDENTIAL_MISSING`）。 |
+| `list_models()` | 在当前协议/网关支持的情况下提供选项，不支持时标注 `listModelsSupported=false` 并始终允许用户手填模型名。 |
+| `estimate_usage()` | 可选提供预算估计，按协议实际返回用量字段记录至 `model_calls`。 |
 
 页面、站点指令和模型回复均投递为数据。模型输出包含候选规则或相对基准版本的补丁、理由和不确定项。引擎按大小、JSON、schema、选择器和目标能力校验，再执行确定性样本测试。用户看到差异、测试结果及实际发送的数据范围后确认。P3 的修复只产生新版本或独立候选，重复应用和旧基准由事务检查。缺少模型配置或调用失败时，用户可以继续分析、手工编辑、测试和导出。
 

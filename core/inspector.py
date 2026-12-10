@@ -8,6 +8,7 @@ from typing import Any, Literal
 
 import soupsieve
 from bs4 import BeautifulSoup, Tag
+from lxml import etree
 from pydantic import BaseModel, ConfigDict, Field
 
 from .css_subset import (
@@ -18,7 +19,23 @@ from .css_subset import (
     origin_of,
     validate_css_selector,
 )
-from .runner import PageSample, StageName, test_stage
+from .rule_engines import (
+    RuleType,
+    compute_lxml_xpath_preview,
+    evaluate_jsonpath,
+    select_list_items,
+    select_xpath_nodes,
+    validate_jsonpath_expression,
+)
+from .runner import (
+    ContentPaginationReport,
+    PageSample,
+    StageName,
+    _extract_spec_field,
+    _prepare_stage_document,
+    _StageDocument,
+    test_stage,
+)
 from .source_spec import Diagnostic, FieldRule, SourceSpec
 
 _SAFE_IDENT_RE = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -58,10 +75,12 @@ class FieldHitPreview(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     fieldPath: str
+    ruleType: RuleType | None = None
     selector: str | None = None
     extract: Literal["list", "text", "attr"]
     attr: str | None = None
     scope: Literal["document", "item", "self"]
+    regex: dict[str, Any] | None = None
     required: bool
     matchedCount: int
     status: Literal["matched", "ambiguous", "missing", "error", "omitted"]
@@ -84,6 +103,7 @@ class StageDebugPreview(BaseModel):
     diagnostics: list[Diagnostic] = Field(default_factory=list)
     failureSummary: list[str] = Field(default_factory=list)
     sampleSummary: dict[str, Any]
+    pagination: ContentPaginationReport | None = None
     durationMs: int = 0
 
 
@@ -226,14 +246,69 @@ def _trunc_val(value: str, limit: int = 200) -> str:
 
 
 def _failure_reason_for_field(field_path: str, diagnostics: list[Diagnostic]) -> str | None:
-    errs = [d for d in diagnostics if d.severity == "error" and d.fieldPath in (field_path, f"{field_path}.selector")]
+    errs = [
+        d
+        for d in diagnostics
+        if d.severity == "error"
+        and (d.fieldPath == field_path or d.fieldPath.startswith(f"{field_path}."))
+    ]
     if errs:
         return "; ".join(f"{e.code}: {e.message}" for e in errs)
     return None
 
 
+def _rule_regex_summary(rule: FieldRule) -> dict[str, Any] | None:
+    if rule.regex is None:
+        return None
+    return rule.regex.model_dump(mode="json", exclude_none=True)
+
+
+def _preview_matched_paths(root_node: Any, rule: FieldRule) -> tuple[list[str], str | None]:
+    rtype = rule.effective_rule_type()
+    if rule.scope == "self":
+        if rtype == "css_v1" and isinstance(root_node, Tag):
+            return [compute_element_css_path(root_node)], None
+        if rtype == "xpath" and isinstance(root_node, etree._Element):
+            return [compute_lxml_xpath_preview(root_node)], None
+        return ["$"], None
+
+    assert rule.selector is not None
+    if rtype == "css_v1":
+        try:
+            validate_css_selector(rule.selector)
+            matches = list(soupsieve.select(rule.selector, root_node))
+            return [compute_element_css_path(m) for m in matches[:5]], None
+        except SelectorValidationError as exc:
+            return [], f"{exc.code}: {exc.message}"
+    if rtype == "xpath":
+        try:
+            matches, err_code, err_msg = select_xpath_nodes(
+                root_node,
+                rule.selector,
+                scope=rule.scope,
+                require_elements=(rule.extract == "attr"),
+            )
+        except SelectorValidationError as exc:
+            return [], f"{exc.code}: {exc.message}"
+        if err_code is not None:
+            return [], f"{err_code}: {err_msg}"
+        return [
+            compute_lxml_xpath_preview(m) if isinstance(m, etree._Element) else f"({type(m).__name__})"
+            for m in matches[:5]
+        ], None
+
+    try:
+        parsed = validate_jsonpath_expression(rule.selector)
+        matches_jp, err_code, err_msg = evaluate_jsonpath(root_node, parsed)
+    except SelectorValidationError as exc:
+        return [], f"{exc.code}: {exc.message}"
+    if err_code is not None:
+        return [], f"{err_code}: {err_msg}"
+    return [p for _, p in matches_jp[:5]], None
+
+
 def _inspect_document_field(
-    soup: BeautifulSoup,
+    doc: _StageDocument,
     *,
     field_path: str,
     rule: FieldRule | None,
@@ -247,10 +322,12 @@ def _inspect_document_field(
     if rule is None:
         return FieldHitPreview(
             fieldPath=field_path,
+            ruleType=None,
             selector=None,
             extract="text",
             attr=None,
             scope="document",
+            regex=None,
             required=required,
             matchedCount=0,
             status="omitted",
@@ -259,37 +336,36 @@ def _inspect_document_field(
             failureReason=None,
         )
 
-    assert rule.selector is not None
-    try:
-        validate_css_selector(rule.selector)
-        matches = list(soupsieve.select(rule.selector, soup))
-    except SelectorValidationError as exc:
+    rtype = rule.effective_rule_type()
+    regex_meta = _rule_regex_summary(rule)
+    root_node = doc.root_for(rtype)
+    matched_paths, path_err = _preview_matched_paths(root_node, rule)
+    if path_err is not None:
         return FieldHitPreview(
             fieldPath=field_path,
+            ruleType=rtype,
             selector=rule.selector,
             extract=rule.extract,
             attr=rule.attr,
             scope=rule.scope,
+            regex=regex_meta,
             required=required,
             matchedCount=0,
             status="error",
             sampleValues=[],
             matchedPaths=[],
-            failureReason=f"{exc.code}: {exc.message}",
+            failureReason=path_err,
         )
 
-    res = extract_field(
-        soup,
-        scope=rule.scope,
-        selector=rule.selector,
-        extract=rule.extract,
-        attr=rule.attr,
+    res = _extract_spec_field(
+        root_node,
+        rule,
         base_page_url=base_page_url,
         allowed_origin=allowed_origin,
         is_url=is_url,
         preserve_newlines=preserve_newlines,
+        required=required,
     )
-    matched_paths = [compute_element_css_path(m) for m in matches[:5]]
     sample_vals = [_trunc_val(res.value)] if res.value else []
     diag_err = _failure_reason_for_field(field_path, diagnostics)
 
@@ -298,7 +374,7 @@ def _inspect_document_field(
         reason = diag_err or f"{res.error_code}: {res.error_message}"
     elif res.value is None:
         status = "missing"
-        reason = f"选择器 '{rule.selector}' 匹配 {res.match_count} 个节点，但提取为空。"
+        reason = f"规则 '{rule.selector}' 匹配 {res.match_count} 项，但提取为空。"
     elif res.match_count > 1:
         status = "ambiguous"
         reason = res.warning_message
@@ -308,10 +384,12 @@ def _inspect_document_field(
 
     return FieldHitPreview(
         fieldPath=field_path,
+        ruleType=rtype,
         selector=rule.selector,
         extract=rule.extract,
         attr=rule.attr,
         scope=rule.scope,
+        regex=regex_meta,
         required=required,
         matchedCount=res.match_count,
         status=status,
@@ -322,9 +400,10 @@ def _inspect_document_field(
 
 
 def _inspect_list_stage(
-    soup: BeautifulSoup,
+    doc: _StageDocument,
     *,
     stage: Literal["search", "toc"],
+    list_rule_type: RuleType,
     list_selector: str,
     field_specs: list[tuple[str, FieldRule | None, bool, bool]],
     base_page_url: str,
@@ -333,43 +412,57 @@ def _inspect_list_stage(
 ) -> list[FieldHitPreview]:
     hits: list[FieldHitPreview] = []
     list_fp = f"{stage}.listSelector"
+    list_err = _failure_reason_for_field(list_fp, diagnostics)
     try:
-        validate_css_selector(list_selector)
-        items = list(soupsieve.select(list_selector, soup))
+        items, raw_paths, sel_err_code, sel_err_msg = select_list_items(
+            doc.root_for(list_rule_type),
+            list_rule_type=list_rule_type,
+            list_selector=list_selector,
+        )
     except SelectorValidationError as exc:
+        items = []
+        raw_paths = []
+        sel_err_code = exc.code
+        sel_err_msg = exc.message
+
+    if sel_err_code is not None:
         hits.append(
             FieldHitPreview(
                 fieldPath=list_fp,
+                ruleType=list_rule_type,
                 selector=list_selector,
                 extract="list",
                 attr=None,
                 scope="document",
+                regex=None,
                 required=True,
                 matchedCount=0,
                 status="error",
                 sampleValues=[],
                 matchedPaths=[],
-                failureReason=f"{exc.code}: {exc.message}",
+                failureReason=list_err or f"{sel_err_code}: {sel_err_msg}",
             )
         )
-        items = []
-
-    if not any(h.fieldPath == list_fp for h in hits):
-        list_paths = [compute_element_css_path(it) for it in items[:5]]
-        list_err = _failure_reason_for_field(list_fp, diagnostics)
+    else:
+        if list_rule_type == "css_v1":
+            list_paths = [compute_element_css_path(it) for it in items[:5] if isinstance(it, Tag)]
+        else:
+            list_paths = raw_paths[:5]
         hits.append(
             FieldHitPreview(
                 fieldPath=list_fp,
+                ruleType=list_rule_type,
                 selector=list_selector,
                 extract="list",
                 attr=None,
                 scope="document",
+                regex=None,
                 required=True,
                 matchedCount=len(items),
-                status="matched" if items else "missing",
+                status="error" if list_err else ("matched" if items else "missing"),
                 sampleValues=[f"{len(items)} items"] if items else [],
                 matchedPaths=list_paths,
-                failureReason=list_err or (None if items else f"列表选择器 '{list_selector}' 命中 0 项。"),
+                failureReason=list_err or (None if items else f"列表规则 '{list_selector}' 命中 0 项。"),
             )
         )
 
@@ -379,10 +472,12 @@ def _inspect_list_stage(
             hits.append(
                 FieldHitPreview(
                     fieldPath=fp,
+                    ruleType=None,
                     selector=None,
                     extract="text",
                     attr=None,
                     scope="item",
+                    regex=None,
                     required=required,
                     matchedCount=0,
                     status="omitted",
@@ -393,50 +488,56 @@ def _inspect_list_stage(
             )
             continue
 
+        rtype = rule.effective_rule_type()
+        regex_meta = _rule_regex_summary(rule)
         sample_values: list[str] = []
         matched_paths: list[str] = []
         total_matches = 0
         first_err: str | None = _failure_reason_for_field(fp, diagnostics)
         ambiguous_msg: str | None = None
 
-        for item in items[:5]:
-            if rule.scope == "self":
-                nodes = [item]
-            else:
-                assert rule.selector is not None
-                try:
-                    validate_css_selector(rule.selector)
-                    nodes = list(soupsieve.select(rule.selector, item))
-                except SelectorValidationError as exc:
-                    first_err = f"{exc.code}: {exc.message}"
-                    nodes = []
-            total_matches += len(nodes)
-            if nodes and len(matched_paths) < 5:
-                matched_paths.append(compute_element_css_path(nodes[0]))
-
-            res = extract_field(
+        for idx, item in enumerate(items[:5]):
+            res = _extract_spec_field(
                 item,
-                scope=rule.scope,
-                selector=rule.selector,
-                extract=rule.extract,
-                attr=rule.attr,
+                rule,
                 base_page_url=base_page_url,
                 allowed_origin=allowed_origin,
                 is_url=is_url,
+                required=required,
             )
+            total_matches += res.match_count
+            if res.match_count > 0 and len(matched_paths) < 5:
+                if rtype == "css_v1" and isinstance(item, Tag):
+                    p_list, _ = _preview_matched_paths(item, rule)
+                    if p_list:
+                        matched_paths.append(p_list[0])
+                elif rtype == "xpath" and isinstance(item, etree._Element):
+                    p_list, _ = _preview_matched_paths(item, rule)
+                    if p_list:
+                        matched_paths.append(p_list[0])
+                elif rtype == "jsonpath":
+                    item_prefix = raw_paths[idx] if idx < len(raw_paths) and raw_paths[idx] else f"$[{idx}]"
+                    if rule.scope == "self":
+                        matched_paths.append(item_prefix)
+                    elif rule.selector:
+                        sub_p = rule.selector[1:] if rule.selector.startswith("$") else f".{rule.selector}"
+                        matched_paths.append(f"{item_prefix}{sub_p}")
+
             if res.warning_message and ambiguous_msg is None:
                 ambiguous_msg = res.warning_message
             if res.error_code and first_err is None:
                 first_err = f"{res.error_code}: {res.error_message}"
             if res.value and len(sample_values) < 5:
                 sample_values.append(_trunc_val(res.value))
+            if res.error_code in ("RULE_BUDGET_EXCEEDED", "XPATH_EVAL_ERROR"):
+                break
 
         if first_err:
             status: Literal["matched", "ambiguous", "missing", "error", "omitted"] = "error"
             reason: str | None = first_err
         elif not items:
             status = "missing"
-            reason = f"列表选择器 '{list_selector}' 未命中任何项。"
+            reason = f"列表规则 '{list_selector}' 未命中任何项。"
         elif not sample_values:
             status = "missing"
             reason = f"字段 '{fp}' 在前 {min(len(items), 5)} 个列表项中提取为空。"
@@ -450,10 +551,12 @@ def _inspect_list_stage(
         hits.append(
             FieldHitPreview(
                 fieldPath=fp,
+                ruleType=rtype,
                 selector=rule.selector,
                 extract=rule.extract,
                 attr=rule.attr,
                 scope=rule.scope,
+                regex=regex_meta,
                 required=required,
                 matchedCount=total_matches,
                 status=status,
@@ -466,75 +569,104 @@ def _inspect_list_stage(
     return hits
 
 
-def preview_stage_with_hits(spec: SourceSpec, stage: StageName, sample: PageSample) -> StageDebugPreview:
-    """Run stage extraction plus detailed field-hit DOM paths and failure reasons."""
+def preview_stage_with_hits(
+    spec: SourceSpec,
+    stage: StageName,
+    sample: PageSample,
+    *,
+    continuation_samples: list[PageSample] | None = None,
+    stop_urls: set[str] | None = None,
+) -> StageDebugPreview:
+    """Run stage extraction plus detailed field-hit DOM/JSON paths and failure reasons."""
     started = time.monotonic()
-    res = test_stage(spec, stage, sample)
+    res = test_stage(
+        spec,
+        stage,
+        sample,
+        continuation_samples=continuation_samples,
+        stop_urls=stop_urls,
+    )
     allowed_origin = origin_of(spec.baseUrl) or ""
-    soup = BeautifulSoup(sample.html, "lxml")
+    doc = _prepare_stage_document(spec, stage, sample, [])
 
     field_hits: list[FieldHitPreview] = []
-    if stage == "search":
-        field_hits = _inspect_list_stage(
-            soup,
-            stage="search",
-            list_selector=spec.search.listSelector,
-            field_specs=[
-                ("title", spec.search.title, False, True),
-                ("bookUrl", spec.search.bookUrl, True, True),
-                ("author", spec.search.author, False, False),
-            ],
-            base_page_url=sample.pageUrl,
-            allowed_origin=allowed_origin,
-            diagnostics=res.diagnostics,
-        )
-    elif stage == "detail":
-        for field_name, is_url, required in (
-            ("title", False, True),
-            ("author", False, False),
-            ("description", False, False),
-            ("coverUrl", True, False),
-            ("tocUrl", True, False),
-        ):
-            field_hits.append(
-                _inspect_document_field(
-                    soup,
-                    field_path=f"detail.{field_name}",
-                    rule=getattr(spec.detail, field_name),
-                    required=required,
-                    is_url=is_url,
-                    preserve_newlines=False,
-                    base_page_url=sample.pageUrl,
-                    allowed_origin=allowed_origin,
-                    diagnostics=res.diagnostics,
-                )
+    if doc is not None:
+        if stage == "search":
+            field_hits = _inspect_list_stage(
+                doc,
+                stage="search",
+                list_rule_type=spec.search.effective_list_rule_type(),
+                list_selector=spec.search.listSelector,
+                field_specs=[
+                    ("title", spec.search.title, False, True),
+                    ("bookUrl", spec.search.bookUrl, True, True),
+                    ("author", spec.search.author, False, False),
+                ],
+                base_page_url=sample.pageUrl,
+                allowed_origin=allowed_origin,
+                diagnostics=res.diagnostics,
             )
-    elif stage == "toc":
-        field_hits = _inspect_list_stage(
-            soup,
-            stage="toc",
-            list_selector=spec.toc.listSelector,
-            field_specs=[
-                ("title", spec.toc.title, False, True),
-                ("chapterUrl", spec.toc.chapterUrl, True, True),
-            ],
-            base_page_url=sample.pageUrl,
-            allowed_origin=allowed_origin,
-            diagnostics=res.diagnostics,
-        )
-    else:
-        for field_name, required, preserve_newlines in (
-            ("body", True, True),
-            ("title", False, False),
-        ):
+        elif stage == "detail":
+            for field_name, is_url, required in (
+                ("title", False, True),
+                ("author", False, False),
+                ("description", False, False),
+                ("coverUrl", True, False),
+                ("tocUrl", True, False),
+            ):
+                field_hits.append(
+                    _inspect_document_field(
+                        doc,
+                        field_path=f"detail.{field_name}",
+                        rule=getattr(spec.detail, field_name),
+                        required=required,
+                        is_url=is_url,
+                        preserve_newlines=False,
+                        base_page_url=sample.pageUrl,
+                        allowed_origin=allowed_origin,
+                        diagnostics=res.diagnostics,
+                    )
+                )
+        elif stage == "toc":
+            field_hits = _inspect_list_stage(
+                doc,
+                stage="toc",
+                list_rule_type=spec.toc.effective_list_rule_type(),
+                list_selector=spec.toc.listSelector,
+                field_specs=[
+                    ("title", spec.toc.title, False, True),
+                    ("chapterUrl", spec.toc.chapterUrl, True, True),
+                ],
+                base_page_url=sample.pageUrl,
+                allowed_origin=allowed_origin,
+                diagnostics=res.diagnostics,
+            )
+        else:
+            for field_name, required, preserve_newlines in (
+                ("body", True, True),
+                ("title", False, False),
+            ):
+                field_hits.append(
+                    _inspect_document_field(
+                        doc,
+                        field_path=f"content.{field_name}",
+                        rule=getattr(spec.content, field_name),
+                        required=required,
+                        is_url=False,
+                        preserve_newlines=preserve_newlines,
+                        base_page_url=sample.pageUrl,
+                        allowed_origin=allowed_origin,
+                        diagnostics=res.diagnostics,
+                    )
+                )
             field_hits.append(
                 _inspect_document_field(
-                    soup,
-                    field_path=f"content.{field_name}",
-                    rule=getattr(spec.content, field_name),
-                    required=required,
-                    is_url=False,
-                    preserve_newlines=preserve_newlines,
+                    doc,
+                    field_path="content.pagination.nextPageUrl",
+                    rule=spec.content.pagination.nextPageUrl if spec.content.pagination is not None else None,
+                    required=False,
+                    is_url=True,
+                    preserve_newlines=False,
                     base_page_url=sample.pageUrl,
                     allowed_origin=allowed_origin,
                     diagnostics=res.diagnostics,
@@ -557,5 +689,6 @@ def preview_stage_with_hits(spec: SourceSpec, stage: StageName, sample: PageSamp
         diagnostics=res.diagnostics,
         failureSummary=failure_summary,
         sampleSummary=res.sampleSummary,
+        pagination=res.pagination,
         durationMs=elapsed_ms,
     )

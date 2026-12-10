@@ -8,6 +8,7 @@
     <ul>
       <li><RouterLink to="/community">浏览静态书源社区目录（搜索 / 校验 / 下载 / 导入）</RouterLink></li>
       <li><RouterLink to="/workbench">进入本地同源工作台（规则调试 / 修复 / 投稿打包）</RouterLink></li>
+      <li><RouterLink to="/cloud">登录云端工作台并管理项目</RouterLink></li>
       <li><RouterLink to="/diagnostics">测试 Pages 跨源配对诊断</RouterLink></li>
     </ul>
 
