@@ -1,0 +1,5242 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "BookSource Studio Cloud API",
+    "description": "P4 Cloud independent multi-tenant API (PostgreSQL + Private Object Storage + Worker).",
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/api/v1/system/health": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Cloud Health",
+        "operationId": "cloud_health_api_v1_system_health_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudHealthResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/system/capabilities": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Cloud Capabilities",
+        "operationId": "cloud_capabilities_api_v1_system_capabilities_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudCapabilitiesResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/register": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Register",
+        "operationId": "register_api_v1_auth_register_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthRegisterRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserProfileResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/login": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Login",
+        "operationId": "login_api_v1_auth_login_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthLoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthSessionResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/logout": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Logout",
+        "operationId": "logout_api_v1_auth_logout_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/me": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Me",
+        "operationId": "me_api_v1_auth_me_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserProfileResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects": {
+      "post": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Create Project",
+        "operationId": "create_project_api_v1_projects_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCloudProjectRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudProjectDetailResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "List Projects",
+        "operationId": "list_projects_api_v1_projects_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CloudProjectSummary"
+                  },
+                  "title": "Response List Projects Api V1 Projects Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}": {
+      "get": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Get Project",
+        "operationId": "get_project_api_v1_projects__project_id__get",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudProjectDetailResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Patch Project",
+        "operationId": "patch_project_api_v1_projects__project_id__patch",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateCloudProjectRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudProjectDetailResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/websites/{website_id}/snapshots": {
+      "post": {
+        "tags": [
+          "snapshots"
+        ],
+        "summary": "Create Snapshot",
+        "operationId": "create_snapshot_api_v1_websites__website_id__snapshots_post",
+        "parameters": [
+          {
+            "name": "website_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Website Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCloudSnapshotRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudSnapshotSummary"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/snapshots/{snapshot_id}": {
+      "get": {
+        "tags": [
+          "snapshots"
+        ],
+        "summary": "Get Snapshot",
+        "operationId": "get_snapshot_api_v1_snapshots__snapshot_id__get",
+        "parameters": [
+          {
+            "name": "snapshot_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Snapshot Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudSnapshotContentResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/sources/{source_id}/versions": {
+      "post": {
+        "tags": [
+          "versions"
+        ],
+        "summary": "Create Rule Version",
+        "operationId": "create_rule_version_api_v1_sources__source_id__versions_post",
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Source Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCloudVersionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudRuleVersionSummary"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "versions"
+        ],
+        "summary": "List Rule Versions",
+        "operationId": "list_rule_versions_api_v1_sources__source_id__versions_get",
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Source Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CloudRuleVersionSummary"
+                  },
+                  "title": "Response List Rule Versions Api V1 Sources  Source Id  Versions Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/versions/{rule_set_id}": {
+      "get": {
+        "tags": [
+          "versions"
+        ],
+        "summary": "Get Rule Version",
+        "operationId": "get_rule_version_api_v1_versions__rule_set_id__get",
+        "parameters": [
+          {
+            "name": "rule_set_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Rule Set Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudRuleVersionSummary"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tests/jobs": {
+      "post": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Start Chain Test Job",
+        "operationId": "start_chain_test_job_api_v1_tests_jobs_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartChainTestJobRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudJobResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/jobs": {
+      "get": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "List Jobs",
+        "operationId": "list_jobs_api_v1_jobs_get",
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Projectid"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CloudJobResponse"
+                  },
+                  "title": "Response List Jobs Api V1 Jobs Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/jobs/{job_id}": {
+      "get": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Get Job",
+        "operationId": "get_job_api_v1_jobs__job_id__get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudJobResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/jobs/{job_id}/cancel": {
+      "post": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Cancel Job",
+        "operationId": "cancel_job_api_v1_jobs__job_id__cancel_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudJobResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/jobs/{job_id}/events": {
+      "get": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Stream Job Events",
+        "operationId": "stream_job_events_api_v1_jobs__job_id__events_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "afterSeq",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Afterseq"
+            }
+          },
+          {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Last-Event-Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tests/runs/{test_run_id}": {
+      "get": {
+        "tags": [
+          "tests"
+        ],
+        "summary": "Get Test Run",
+        "operationId": "get_test_run_api_v1_tests_runs__test_run_id__get",
+        "parameters": [
+          {
+            "name": "test_run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Test Run Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudTestRunResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/adapters/{adapter_id}/check": {
+      "post": {
+        "tags": [
+          "adapters"
+        ],
+        "summary": "Check Adapter",
+        "operationId": "check_adapter_api_v1_adapters__adapter_id__check_post",
+        "parameters": [
+          {
+            "name": "adapter_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Adapter Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CloudAdapterCheckRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdapterCheckResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/sources/{source_id}/export": {
+      "post": {
+        "tags": [
+          "exports"
+        ],
+        "summary": "Export Rule Version",
+        "operationId": "export_rule_version_api_v1_sources__source_id__export_post",
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Source Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CloudExportRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudExportResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/exports/{export_id}": {
+      "get": {
+        "tags": [
+          "exports"
+        ],
+        "summary": "Get Export",
+        "operationId": "get_export_api_v1_exports__export_id__get",
+        "parameters": [
+          {
+            "name": "export_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Export Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudExportResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/exports/{export_id}/download": {
+      "get": {
+        "tags": [
+          "exports"
+        ],
+        "summary": "Download Export",
+        "operationId": "download_export_api_v1_exports__export_id__download_get",
+        "parameters": [
+          {
+            "name": "export_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Export Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/package/samples": {
+      "get": {
+        "tags": [
+          "sync"
+        ],
+        "summary": "List Package Samples",
+        "operationId": "list_package_samples_api_v1_projects__project_id__package_samples_get",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CloudSnapshotSummary"
+                  },
+                  "title": "Response List Package Samples Api V1 Projects  Project Id  Package Samples Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/package/export": {
+      "post": {
+        "tags": [
+          "sync"
+        ],
+        "summary": "Export Project Package",
+        "operationId": "export_project_package_api_v1_projects__project_id__package_export_post",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProjectPackageExportRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectPackageV1"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/package/sync/preview": {
+      "post": {
+        "tags": [
+          "sync"
+        ],
+        "summary": "Preview Package Sync",
+        "operationId": "preview_package_sync_api_v1_projects__project_id__package_sync_preview_post",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PackageSyncPreviewRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PackageSyncPreviewResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/package/sync/confirm": {
+      "post": {
+        "tags": [
+          "sync"
+        ],
+        "summary": "Confirm Package Sync",
+        "operationId": "confirm_package_sync_api_v1_projects__project_id__package_sync_confirm_post",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PackageSyncConfirmRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PackageSyncConfirmResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/import/uploads": {
+      "post": {
+        "tags": [
+          "sync"
+        ],
+        "summary": "Upload Import Package",
+        "operationId": "upload_import_package_api_v1_import_uploads_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProjectPackageUploadRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportUploadResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/import/package/preview": {
+      "post": {
+        "tags": [
+          "sync"
+        ],
+        "summary": "Preview Package Import",
+        "operationId": "preview_package_import_api_v1_import_package_preview_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProjectPackageImportPreviewRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportPreviewResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/import/package/confirm": {
+      "post": {
+        "tags": [
+          "sync"
+        ],
+        "summary": "Confirm Package Import",
+        "operationId": "confirm_package_import_api_v1_import_package_confirm_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProjectPackageImportConfirmRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportConfirmResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "AdapterCapabilities": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "displayName": {
+            "type": "string",
+            "title": "Displayname"
+          },
+          "adapterVersion": {
+            "type": "string",
+            "title": "Adapterversion"
+          },
+          "targetVersions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Targetversions"
+          },
+          "upstreamRef": {
+            "type": "string",
+            "title": "Upstreamref"
+          },
+          "contentKinds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Contentkinds"
+          },
+          "selectors": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Selectors"
+          },
+          "httpMethods": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Httpmethods"
+          },
+          "charsets": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Charsets"
+          },
+          "stages": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Stages"
+          },
+          "contentPagination": {
+            "type": "boolean",
+            "title": "Contentpagination",
+            "default": false
+          },
+          "explore": {
+            "type": "boolean",
+            "title": "Explore",
+            "default": false
+          },
+          "xpath": {
+            "type": "boolean",
+            "title": "Xpath",
+            "default": false
+          },
+          "jsonpath": {
+            "type": "boolean",
+            "title": "Jsonpath",
+            "default": false
+          },
+          "regexPostProcess": {
+            "type": "boolean",
+            "title": "Regexpostprocess",
+            "default": false
+          },
+          "crossOriginSearch": {
+            "type": "boolean",
+            "title": "Crossoriginsearch",
+            "default": false
+          },
+          "postFormSearch": {
+            "type": "boolean",
+            "title": "Postformsearch",
+            "default": false
+          },
+          "gbkGetRequestEncoding": {
+            "type": "boolean",
+            "title": "Gbkgetrequestencoding",
+            "default": false
+          },
+          "gbkPostRequestEncoding": {
+            "type": "boolean",
+            "title": "Gbkpostrequestencoding",
+            "default": false
+          },
+          "responseCharsetOverride": {
+            "type": "boolean",
+            "title": "Responsecharsetoverride",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "displayName",
+          "adapterVersion",
+          "targetVersions",
+          "upstreamRef",
+          "contentKinds",
+          "selectors",
+          "httpMethods",
+          "charsets",
+          "stages"
+        ],
+        "title": "AdapterCapabilities",
+        "description": "Supported capabilities declared by a reader adapter."
+      },
+      "AdapterCheckResult": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "adapterId": {
+            "type": "string",
+            "title": "Adapterid"
+          },
+          "targetVersion": {
+            "type": "string",
+            "title": "Targetversion"
+          },
+          "diagnostics": {
+            "items": {
+              "$ref": "#/components/schemas/Diagnostic"
+            },
+            "type": "array",
+            "title": "Diagnostics"
+          },
+          "verificationScope": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verificationscope"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "ok",
+          "adapterId",
+          "targetVersion"
+        ],
+        "title": "AdapterCheckResult",
+        "description": "Compatibility check result for a SourceSpec against a target version."
+      },
+      "AuthLoginRequest": {
+        "properties": {
+          "username": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 2,
+            "title": "Username"
+          },
+          "password": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Password"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "username",
+          "password"
+        ],
+        "title": "AuthLoginRequest"
+      },
+      "AuthRegisterRequest": {
+        "properties": {
+          "username": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 2,
+            "title": "Username"
+          },
+          "password": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 8,
+            "title": "Password"
+          },
+          "displayName": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Displayname"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "username",
+          "password"
+        ],
+        "title": "AuthRegisterRequest"
+      },
+      "AuthSessionResponse": {
+        "properties": {
+          "token": {
+            "type": "string",
+            "title": "Token"
+          },
+          "user": {
+            "$ref": "#/components/schemas/UserProfileResponse"
+          },
+          "expiresAt": {
+            "type": "string",
+            "title": "Expiresat"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "token",
+          "user",
+          "expiresAt"
+        ],
+        "title": "AuthSessionResponse"
+      },
+      "ChainAssertions": {
+        "properties": {
+          "expectedBookTitle": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expectedbooktitle"
+          },
+          "expectedDetailUrl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expecteddetailurl"
+          },
+          "expectedTocUrl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expectedtocurl"
+          },
+          "expectedFirstChapterTitle": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expectedfirstchaptertitle"
+          },
+          "expectedFirstChapterUrl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expectedfirstchapterurl"
+          },
+          "expectedContentSnippet": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expectedcontentsnippet"
+          },
+          "expectedContinuationSnippet": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expectedcontinuationsnippet"
+          },
+          "forbiddenNextChapterSnippet": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Forbiddennextchaptersnippet"
+          },
+          "expectedMinContentPages": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 50.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expectedmincontentpages"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ChainAssertions",
+        "description": "Assertions checked across the 4-stage novel chain."
+      },
+      "CloudAdapterCheckRequest": {
+        "properties": {
+          "spec": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spec"
+          },
+          "targetVersion": {
+            "type": "string",
+            "title": "Targetversion"
+          },
+          "ruleSetId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rulesetid"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "targetVersion"
+        ],
+        "title": "CloudAdapterCheckRequest"
+      },
+      "CloudCapabilitiesResponse": {
+        "properties": {
+          "apiVersion": {
+            "type": "string",
+            "const": "1",
+            "title": "Apiversion",
+            "default": "1"
+          },
+          "mode": {
+            "type": "string",
+            "const": "cloud",
+            "title": "Mode",
+            "default": "cloud"
+          },
+          "features": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Features"
+          },
+          "adapters": {
+            "items": {
+              "$ref": "#/components/schemas/AdapterCapabilities"
+            },
+            "type": "array",
+            "title": "Adapters"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "features",
+          "adapters"
+        ],
+        "title": "CloudCapabilitiesResponse"
+      },
+      "CloudExportRequest": {
+        "properties": {
+          "ruleSetId": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Rulesetid"
+          },
+          "adapterId": {
+            "type": "string",
+            "title": "Adapterid",
+            "default": "legado-3"
+          },
+          "targetVersion": {
+            "type": "string",
+            "title": "Targetversion",
+            "default": "3.26101819"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "ruleSetId"
+        ],
+        "title": "CloudExportRequest"
+      },
+      "CloudExportResponse": {
+        "properties": {
+          "exportId": {
+            "type": "string",
+            "title": "Exportid"
+          },
+          "ownerId": {
+            "type": "string",
+            "title": "Ownerid"
+          },
+          "projectId": {
+            "type": "string",
+            "title": "Projectid"
+          },
+          "sourceId": {
+            "type": "string",
+            "title": "Sourceid"
+          },
+          "ruleSetId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rulesetid"
+          },
+          "adapterId": {
+            "type": "string",
+            "title": "Adapterid"
+          },
+          "adapterVersion": {
+            "type": "string",
+            "title": "Adapterversion"
+          },
+          "targetVersion": {
+            "type": "string",
+            "title": "Targetversion"
+          },
+          "filename": {
+            "type": "string",
+            "title": "Filename"
+          },
+          "storageKey": {
+            "type": "string",
+            "title": "Storagekey"
+          },
+          "sha256": {
+            "type": "string",
+            "title": "Sha256"
+          },
+          "byteSize": {
+            "type": "integer",
+            "title": "Bytesize"
+          },
+          "content": {
+            "type": "string",
+            "title": "Content"
+          },
+          "warnings": {
+            "items": {
+              "$ref": "#/components/schemas/Diagnostic"
+            },
+            "type": "array",
+            "title": "Warnings"
+          },
+          "createdAt": {
+            "type": "string",
+            "title": "Createdat"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "exportId",
+          "ownerId",
+          "projectId",
+          "sourceId",
+          "adapterId",
+          "adapterVersion",
+          "targetVersion",
+          "filename",
+          "storageKey",
+          "sha256",
+          "byteSize",
+          "content",
+          "createdAt"
+        ],
+        "title": "CloudExportResponse"
+      },
+      "CloudHealthResponse": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "ok",
+            "title": "Status",
+            "default": "ok"
+          },
+          "apiVersion": {
+            "type": "string",
+            "const": "1",
+            "title": "Apiversion",
+            "default": "1"
+          },
+          "mode": {
+            "type": "string",
+            "const": "cloud",
+            "title": "Mode",
+            "default": "cloud"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "CloudHealthResponse"
+      },
+      "CloudJobEventDto": {
+        "properties": {
+          "jobId": {
+            "type": "string",
+            "title": "Jobid"
+          },
+          "seq": {
+            "type": "integer",
+            "title": "Seq"
+          },
+          "eventType": {
+            "type": "string",
+            "title": "Eventtype"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "QUEUED",
+              "RUNNING",
+              "SUCCEEDED",
+              "FAILED",
+              "CANCELLED"
+            ],
+            "title": "Status"
+          },
+          "progress": {
+            "type": "integer",
+            "title": "Progress"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "data": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Data"
+          },
+          "createdAt": {
+            "type": "string",
+            "title": "Createdat"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "jobId",
+          "seq",
+          "eventType",
+          "status",
+          "progress",
+          "message",
+          "createdAt"
+        ],
+        "title": "CloudJobEventDto"
+      },
+      "CloudJobResponse": {
+        "properties": {
+          "jobId": {
+            "type": "string",
+            "title": "Jobid"
+          },
+          "ownerId": {
+            "type": "string",
+            "title": "Ownerid"
+          },
+          "projectId": {
+            "type": "string",
+            "title": "Projectid"
+          },
+          "operation": {
+            "type": "string",
+            "title": "Operation"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "QUEUED",
+              "RUNNING",
+              "SUCCEEDED",
+              "FAILED",
+              "CANCELLED"
+            ],
+            "title": "Status"
+          },
+          "idempotencyKey": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idempotencykey"
+          },
+          "deduplicated": {
+            "type": "boolean",
+            "title": "Deduplicated",
+            "default": false
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stage"
+          },
+          "progress": {
+            "type": "integer",
+            "title": "Progress"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result"
+          },
+          "errorCode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Errorcode"
+          },
+          "errorMessage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Errormessage"
+          },
+          "cancelRequested": {
+            "type": "boolean",
+            "title": "Cancelrequested",
+            "default": false
+          },
+          "workerId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workerid"
+          },
+          "attemptCount": {
+            "type": "integer",
+            "title": "Attemptcount",
+            "default": 0
+          },
+          "maxAttempts": {
+            "type": "integer",
+            "title": "Maxattempts",
+            "default": 3
+          },
+          "leaseExpiresAt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Leaseexpiresat"
+          },
+          "lastSeq": {
+            "type": "integer",
+            "title": "Lastseq",
+            "default": 0
+          },
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/CloudJobEventDto"
+            },
+            "type": "array",
+            "title": "Events"
+          },
+          "createdAt": {
+            "type": "string",
+            "title": "Createdat"
+          },
+          "startedAt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Startedat"
+          },
+          "finishedAt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finishedat"
+          },
+          "updatedAt": {
+            "type": "string",
+            "title": "Updatedat"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "jobId",
+          "ownerId",
+          "projectId",
+          "operation",
+          "status",
+          "progress",
+          "message",
+          "createdAt",
+          "updatedAt"
+        ],
+        "title": "CloudJobResponse"
+      },
+      "CloudProjectDetailResponse": {
+        "properties": {
+          "project": {
+            "$ref": "#/components/schemas/CloudProjectSummary"
+          },
+          "draftSpec": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Draftspec"
+          },
+          "draftValidation": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Draftvalidation"
+          },
+          "stageSnapshots": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/CloudSnapshotSummary"
+            },
+            "type": "object",
+            "title": "Stagesnapshots"
+          },
+          "versions": {
+            "items": {
+              "$ref": "#/components/schemas/CloudRuleVersionSummary"
+            },
+            "type": "array",
+            "title": "Versions"
+          },
+          "latestTestRun": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CloudTestRunResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "testRuns": {
+            "items": {
+              "$ref": "#/components/schemas/CloudTestRunResponse"
+            },
+            "type": "array",
+            "title": "Testruns"
+          },
+          "exports": {
+            "items": {
+              "$ref": "#/components/schemas/CloudExportResponse"
+            },
+            "type": "array",
+            "title": "Exports"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "project",
+          "draftSpec",
+          "draftValidation"
+        ],
+        "title": "CloudProjectDetailResponse"
+      },
+      "CloudProjectSummary": {
+        "properties": {
+          "projectId": {
+            "type": "string",
+            "title": "Projectid"
+          },
+          "ownerId": {
+            "type": "string",
+            "title": "Ownerid"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "websiteId": {
+            "type": "string",
+            "title": "Websiteid"
+          },
+          "sourceId": {
+            "type": "string",
+            "title": "Sourceid"
+          },
+          "baseUrl": {
+            "type": "string",
+            "title": "Baseurl"
+          },
+          "fetchStrategy": {
+            "type": "string",
+            "title": "Fetchstrategy"
+          },
+          "currentVersionId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currentversionid"
+          },
+          "currentVersionNumber": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currentversionnumber"
+          },
+          "latestTestOk": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latesttestok"
+          },
+          "communityOrigin": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Communityorigin"
+          },
+          "createdAt": {
+            "type": "string",
+            "title": "Createdat"
+          },
+          "updatedAt": {
+            "type": "string",
+            "title": "Updatedat"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "projectId",
+          "ownerId",
+          "name",
+          "kind",
+          "revision",
+          "websiteId",
+          "sourceId",
+          "baseUrl",
+          "fetchStrategy",
+          "createdAt",
+          "updatedAt"
+        ],
+        "title": "CloudProjectSummary"
+      },
+      "CloudProvenanceDto": {
+        "properties": {
+          "sourceRepairId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sourcerepairid"
+          },
+          "restoredFromVersionId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Restoredfromversionid"
+          },
+          "restoredFromVersion": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Restoredfromversion"
+          },
+          "changeSummary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Changesummary"
+          },
+          "createdAt": {
+            "type": "string",
+            "title": "Createdat"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "createdAt"
+        ],
+        "title": "CloudProvenanceDto"
+      },
+      "CloudRuleVersionSummary": {
+        "properties": {
+          "ruleSetId": {
+            "type": "string",
+            "title": "Rulesetid"
+          },
+          "ownerId": {
+            "type": "string",
+            "title": "Ownerid"
+          },
+          "sourceId": {
+            "type": "string",
+            "title": "Sourceid"
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "schemaVersion": {
+            "type": "integer",
+            "title": "Schemaversion"
+          },
+          "specSha256": {
+            "type": "string",
+            "title": "Specsha256"
+          },
+          "parentVersionId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parentversionid"
+          },
+          "origin": {
+            "type": "string",
+            "title": "Origin"
+          },
+          "spec": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Spec"
+          },
+          "sampleRefs": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/CloudSnapshotSummary"
+            },
+            "type": "object",
+            "title": "Samplerefs"
+          },
+          "contentPageRefs": {
+            "items": {
+              "$ref": "#/components/schemas/CloudSnapshotSummary"
+            },
+            "type": "array",
+            "title": "Contentpagerefs"
+          },
+          "provenance": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CloudProvenanceDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "createdAt": {
+            "type": "string",
+            "title": "Createdat"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "ruleSetId",
+          "ownerId",
+          "sourceId",
+          "version",
+          "schemaVersion",
+          "specSha256",
+          "origin",
+          "spec",
+          "createdAt"
+        ],
+        "title": "CloudRuleVersionSummary"
+      },
+      "CloudSnapshotContentResponse": {
+        "properties": {
+          "snapshot": {
+            "$ref": "#/components/schemas/CloudSnapshotSummary"
+          },
+          "html": {
+            "type": "string",
+            "title": "Html"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "snapshot",
+          "html"
+        ],
+        "title": "CloudSnapshotContentResponse"
+      },
+      "CloudSnapshotSummary": {
+        "properties": {
+          "snapshotId": {
+            "type": "string",
+            "title": "Snapshotid"
+          },
+          "ownerId": {
+            "type": "string",
+            "title": "Ownerid"
+          },
+          "projectId": {
+            "type": "string",
+            "title": "Projectid"
+          },
+          "websiteId": {
+            "type": "string",
+            "title": "Websiteid"
+          },
+          "stage": {
+            "type": "string",
+            "enum": [
+              "search",
+              "detail",
+              "toc",
+              "content"
+            ],
+            "title": "Stage"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "storageKey": {
+            "type": "string",
+            "title": "Storagekey"
+          },
+          "sha256": {
+            "type": "string",
+            "title": "Sha256"
+          },
+          "byteSize": {
+            "type": "integer",
+            "title": "Bytesize"
+          },
+          "encoding": {
+            "type": "string",
+            "title": "Encoding"
+          },
+          "sampleFormat": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "html",
+                  "json"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sampleformat"
+          },
+          "pageUrl": {
+            "type": "string",
+            "title": "Pageurl"
+          },
+          "requestedUrl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requestedurl"
+          },
+          "requestMethod": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "GET",
+                  "POST"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requestmethod"
+          },
+          "requestBodySha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requestbodysha256"
+          },
+          "observedRedirects": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observedredirects"
+          },
+          "inputKind": {
+            "type": "string",
+            "title": "Inputkind"
+          },
+          "capturedAt": {
+            "type": "string",
+            "title": "Capturedat"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "snapshotId",
+          "ownerId",
+          "projectId",
+          "websiteId",
+          "stage",
+          "status",
+          "storageKey",
+          "sha256",
+          "byteSize",
+          "encoding",
+          "pageUrl",
+          "inputKind",
+          "capturedAt"
+        ],
+        "title": "CloudSnapshotSummary"
+      },
+      "CloudStageResultDto": {
+        "properties": {
+          "stage": {
+            "type": "string",
+            "enum": [
+              "search",
+              "detail",
+              "toc",
+              "content"
+            ],
+            "title": "Stage"
+          },
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "matchCount": {
+            "type": "integer",
+            "title": "Matchcount"
+          },
+          "missingFields": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Missingfields"
+          },
+          "extracted": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extracted"
+          },
+          "diagnostics": {
+            "items": {
+              "$ref": "#/components/schemas/Diagnostic"
+            },
+            "type": "array",
+            "title": "Diagnostics"
+          },
+          "sampleSummary": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Samplesummary"
+          },
+          "pagination": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContentPaginationReport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "durationMs": {
+            "type": "integer",
+            "title": "Durationms"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "stage",
+          "ok",
+          "matchCount",
+          "missingFields",
+          "diagnostics",
+          "sampleSummary",
+          "durationMs"
+        ],
+        "title": "CloudStageResultDto"
+      },
+      "CloudTestRunResponse": {
+        "properties": {
+          "testRunId": {
+            "type": "string",
+            "title": "Testrunid"
+          },
+          "ownerId": {
+            "type": "string",
+            "title": "Ownerid"
+          },
+          "projectId": {
+            "type": "string",
+            "title": "Projectid"
+          },
+          "sourceId": {
+            "type": "string",
+            "title": "Sourceid"
+          },
+          "ruleSetId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rulesetid"
+          },
+          "jobId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Jobid"
+          },
+          "keyword": {
+            "type": "string",
+            "title": "Keyword"
+          },
+          "renderedSearchUrl": {
+            "type": "string",
+            "title": "Renderedsearchurl"
+          },
+          "specSha256": {
+            "type": "string",
+            "title": "Specsha256"
+          },
+          "samplesFingerprint": {
+            "type": "string",
+            "title": "Samplesfingerprint"
+          },
+          "contentPageRefs": {
+            "items": {
+              "$ref": "#/components/schemas/CloudSnapshotSummary"
+            },
+            "type": "array",
+            "title": "Contentpagerefs"
+          },
+          "contentVerificationScope": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "FIRST_PAGE_SAMPLE",
+                  "FULL_CHAPTER_VERIFIED",
+                  "FULL_CHAPTER_PENDING",
+                  "FAILED"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contentverificationscope"
+          },
+          "assertions": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assertions"
+          },
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "diagnostics": {
+            "items": {
+              "$ref": "#/components/schemas/Diagnostic"
+            },
+            "type": "array",
+            "title": "Diagnostics"
+          },
+          "stages": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/CloudStageResultDto"
+            },
+            "propertyNames": {
+              "enum": [
+                "search",
+                "detail",
+                "toc",
+                "content"
+              ]
+            },
+            "type": "object",
+            "title": "Stages"
+          },
+          "durationMs": {
+            "type": "integer",
+            "title": "Durationms"
+          },
+          "createdAt": {
+            "type": "string",
+            "title": "Createdat"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "testRunId",
+          "ownerId",
+          "projectId",
+          "sourceId",
+          "keyword",
+          "renderedSearchUrl",
+          "specSha256",
+          "samplesFingerprint",
+          "ok",
+          "diagnostics",
+          "stages",
+          "durationMs",
+          "createdAt"
+        ],
+        "title": "CloudTestRunResponse"
+      },
+      "ContentPageTrace": {
+        "properties": {
+          "pageIndex": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Pageindex"
+          },
+          "pageUrl": {
+            "type": "string",
+            "title": "Pageurl"
+          },
+          "requestedUrl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requestedurl"
+          },
+          "snapshotId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snapshotid"
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sha256"
+          },
+          "byteSize": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bytesize"
+          },
+          "bodyCharacters": {
+            "type": "integer",
+            "title": "Bodycharacters",
+            "default": 0
+          },
+          "bodyPreview": {
+            "type": "string",
+            "title": "Bodypreview",
+            "default": ""
+          },
+          "nextPageUrl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nextpageurl"
+          },
+          "matchedNextUrls": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Matchednexturls"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "merged",
+              "stopped",
+              "missing",
+              "failed"
+            ],
+            "title": "Status",
+            "default": "merged"
+          },
+          "stopReason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "SINGLE_PAGE",
+                  "NO_NEXT_LINK",
+                  "FIRST_PAGE_NO_NEXT_LINK",
+                  "NEXT_CHAPTER_BOUNDARY",
+                  "FIRST_PAGE_ONLY",
+                  "MISSING_NEXT_PAGE",
+                  "UNCONSUMED_CONTINUATIONS",
+                  "AMBIGUOUS_NEXT_URL",
+                  "CYCLE_DETECTED",
+                  "DUPLICATE_CONTENT",
+                  "MAX_PAGES_EXCEEDED",
+                  "INVALID_NEXT_URL",
+                  "EMPTY_CONTINUATION_BODY",
+                  "FETCH_FAILED"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stopreason"
+          },
+          "errorCode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Errorcode"
+          },
+          "errorMessage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Errormessage"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "pageIndex",
+          "pageUrl"
+        ],
+        "title": "ContentPageTrace",
+        "description": "Per-page execution trace inside chapter content extraction."
+      },
+      "ContentPaginationReport": {
+        "properties": {
+          "configured": {
+            "type": "boolean",
+            "title": "Configured",
+            "default": false
+          },
+          "maxPages": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Maxpages"
+          },
+          "pagesMerged": {
+            "type": "integer",
+            "title": "Pagesmerged",
+            "default": 0
+          },
+          "firstPagePassed": {
+            "type": "boolean",
+            "title": "Firstpagepassed",
+            "default": false
+          },
+          "fullChapterVerified": {
+            "type": "boolean",
+            "title": "Fullchapterverified",
+            "default": false
+          },
+          "verificationScope": {
+            "type": "string",
+            "enum": [
+              "FIRST_PAGE_SAMPLE",
+              "FULL_CHAPTER_VERIFIED",
+              "FULL_CHAPTER_PENDING",
+              "FAILED"
+            ],
+            "title": "Verificationscope",
+            "default": "FIRST_PAGE_SAMPLE"
+          },
+          "stopReason": {
+            "type": "string",
+            "enum": [
+              "SINGLE_PAGE",
+              "NO_NEXT_LINK",
+              "FIRST_PAGE_NO_NEXT_LINK",
+              "NEXT_CHAPTER_BOUNDARY",
+              "FIRST_PAGE_ONLY",
+              "MISSING_NEXT_PAGE",
+              "UNCONSUMED_CONTINUATIONS",
+              "AMBIGUOUS_NEXT_URL",
+              "CYCLE_DETECTED",
+              "DUPLICATE_CONTENT",
+              "MAX_PAGES_EXCEEDED",
+              "INVALID_NEXT_URL",
+              "EMPTY_CONTINUATION_BODY",
+              "FETCH_FAILED"
+            ],
+            "title": "Stopreason",
+            "default": "SINGLE_PAGE"
+          },
+          "stoppedAtUrl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stoppedaturl"
+          },
+          "missingNextUrl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Missingnexturl"
+          },
+          "unconsumedUrls": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Unconsumedurls"
+          },
+          "continuationBodyCharacters": {
+            "type": "integer",
+            "title": "Continuationbodycharacters",
+            "default": 0
+          },
+          "pages": {
+            "items": {
+              "$ref": "#/components/schemas/ContentPageTrace"
+            },
+            "type": "array",
+            "title": "Pages"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ContentPaginationReport",
+        "description": "Summary and per-page trace for chapter content pagination."
+      },
+      "CreateCloudProjectRequest": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "baseUrl": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Baseurl"
+          },
+          "fetchStrategy": {
+            "type": "string",
+            "enum": [
+              "http",
+              "dynamic"
+            ],
+            "title": "Fetchstrategy",
+            "default": "http"
+          },
+          "initialSpec": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Initialspec"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "baseUrl"
+        ],
+        "title": "CreateCloudProjectRequest"
+      },
+      "CreateCloudSnapshotRequest": {
+        "properties": {
+          "stage": {
+            "type": "string",
+            "enum": [
+              "search",
+              "detail",
+              "toc",
+              "content"
+            ],
+            "title": "Stage"
+          },
+          "pageUrl": {
+            "type": "string",
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Pageurl"
+          },
+          "requestedUrl": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1024
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requestedurl"
+          },
+          "html": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Html"
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sha256"
+          },
+          "byteSize": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bytesize"
+          },
+          "encoding": {
+            "type": "string",
+            "title": "Encoding",
+            "default": "utf-8"
+          },
+          "sampleFormat": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "html",
+                  "json"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sampleformat"
+          },
+          "inputKind": {
+            "type": "string",
+            "enum": [
+              "fixture",
+              "memory",
+              "http",
+              "playwright"
+            ],
+            "title": "Inputkind",
+            "default": "fixture"
+          },
+          "requestMethod": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "GET",
+                  "POST"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requestmethod"
+          },
+          "requestBodySha256": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-fA-F0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requestbodysha256"
+          },
+          "observedRedirects": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observedredirects"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "stage",
+          "pageUrl",
+          "html"
+        ],
+        "title": "CreateCloudSnapshotRequest"
+      },
+      "CreateCloudVersionRequest": {
+        "properties": {
+          "spec": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Spec"
+          },
+          "stageSnapshotIds": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "enum": [
+                "search",
+                "detail",
+                "toc",
+                "content"
+              ]
+            },
+            "type": "object",
+            "title": "Stagesnapshotids"
+          },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "manual",
+              "heuristic",
+              "ai_repair",
+              "rollback",
+              "sqlite_import",
+              "package_import"
+            ],
+            "title": "Origin",
+            "default": "manual"
+          },
+          "changeSummary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Changesummary"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "spec",
+          "stageSnapshotIds"
+        ],
+        "title": "CreateCloudVersionRequest"
+      },
+      "Diagnostic": {
+        "properties": {
+          "severity": {
+            "type": "string",
+            "enum": [
+              "error",
+              "warning"
+            ],
+            "title": "Severity"
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "schema",
+              "semantic",
+              "selector",
+              "adapter",
+              "runtime"
+            ],
+            "title": "Category"
+          },
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "fieldPath": {
+            "type": "string",
+            "title": "Fieldpath"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "severity",
+          "category",
+          "code",
+          "message",
+          "fieldPath"
+        ],
+        "title": "Diagnostic",
+        "description": "Structured diagnostic anchored to a fieldPath."
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "ImportConfirmResponse": {
+        "properties": {
+          "project": {
+            "$ref": "#/components/schemas/CloudProjectDetailResponse"
+          },
+          "importedVersionCount": {
+            "type": "integer",
+            "title": "Importedversioncount"
+          },
+          "importedSnapshotCount": {
+            "type": "integer",
+            "title": "Importedsnapshotcount"
+          },
+          "rewrittenIds": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Rewrittenids"
+          },
+          "importFingerprint": {
+            "type": "string",
+            "title": "Importfingerprint"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "project",
+          "importedVersionCount",
+          "importedSnapshotCount",
+          "rewrittenIds",
+          "importFingerprint"
+        ],
+        "title": "ImportConfirmResponse"
+      },
+      "ImportPreviewResponse": {
+        "properties": {
+          "previewToken": {
+            "type": "string",
+            "title": "Previewtoken"
+          },
+          "alreadyImported": {
+            "type": "boolean",
+            "title": "Alreadyimported"
+          },
+          "existingProjectId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Existingprojectid"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ImportScopeSummary"
+          },
+          "versionReplayScopes": {
+            "additionalProperties": {
+              "type": "string",
+              "enum": [
+                "FULL_CHAPTER_REPLAYABLE",
+                "SINGLE_PAGE_REPLAYABLE",
+                "PARTIAL_SAMPLES_ONLY",
+                "NO_SAMPLES"
+              ]
+            },
+            "type": "object",
+            "title": "Versionreplayscopes"
+          },
+          "diagnostics": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Diagnostics"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "previewToken",
+          "alreadyImported",
+          "scope"
+        ],
+        "title": "ImportPreviewResponse"
+      },
+      "ImportScopeSummary": {
+        "properties": {
+          "importKind": {
+            "type": "string",
+            "const": "package",
+            "title": "Importkind"
+          },
+          "sourceKind": {
+            "type": "string",
+            "enum": [
+              "inline",
+              "upload"
+            ],
+            "title": "Sourcekind"
+          },
+          "uploadId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uploadid"
+          },
+          "sourceProjectId": {
+            "type": "string",
+            "title": "Sourceprojectid"
+          },
+          "projectName": {
+            "type": "string",
+            "title": "Projectname"
+          },
+          "baseUrl": {
+            "type": "string",
+            "title": "Baseurl"
+          },
+          "sourceSchemaRevision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sourceschemarevision"
+          },
+          "payloadSha256": {
+            "type": "string",
+            "title": "Payloadsha256"
+          },
+          "importFingerprint": {
+            "type": "string",
+            "title": "Importfingerprint"
+          },
+          "ruleVersionCount": {
+            "type": "integer",
+            "title": "Ruleversioncount"
+          },
+          "versionNumbers": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Versionnumbers"
+          },
+          "parentLinksCount": {
+            "type": "integer",
+            "title": "Parentlinkscount"
+          },
+          "provenanceCount": {
+            "type": "integer",
+            "title": "Provenancecount"
+          },
+          "communityOriginPresent": {
+            "type": "boolean",
+            "title": "Communityoriginpresent"
+          },
+          "samplesIncluded": {
+            "type": "boolean",
+            "title": "Samplesincluded"
+          },
+          "sampleRefsCount": {
+            "type": "integer",
+            "title": "Samplerefscount"
+          },
+          "sampleFilesCount": {
+            "type": "integer",
+            "title": "Samplefilescount"
+          },
+          "excludedLocalOnlyCategories": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Excludedlocalonlycategories"
+          },
+          "targetIdRewritten": {
+            "type": "boolean",
+            "title": "Targetidrewritten",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "importKind",
+          "sourceKind",
+          "sourceProjectId",
+          "projectName",
+          "baseUrl",
+          "payloadSha256",
+          "importFingerprint",
+          "ruleVersionCount",
+          "versionNumbers",
+          "parentLinksCount",
+          "provenanceCount",
+          "communityOriginPresent",
+          "samplesIncluded",
+          "sampleRefsCount",
+          "sampleFilesCount",
+          "excludedLocalOnlyCategories"
+        ],
+        "title": "ImportScopeSummary"
+      },
+      "ImportUploadResponse": {
+        "properties": {
+          "uploadId": {
+            "type": "string",
+            "title": "Uploadid"
+          },
+          "ownerId": {
+            "type": "string",
+            "title": "Ownerid"
+          },
+          "storageKey": {
+            "type": "string",
+            "title": "Storagekey"
+          },
+          "sha256": {
+            "type": "string",
+            "title": "Sha256"
+          },
+          "byteSize": {
+            "type": "integer",
+            "title": "Bytesize"
+          },
+          "createdAt": {
+            "type": "string",
+            "title": "Createdat"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "uploadId",
+          "ownerId",
+          "storageKey",
+          "sha256",
+          "byteSize",
+          "createdAt"
+        ],
+        "title": "ImportUploadResponse"
+      },
+      "PackageCommunityOrigin": {
+        "properties": {
+          "communityEntryId": {
+            "type": "string",
+            "title": "Communityentryid"
+          },
+          "communityRevision": {
+            "type": "integer",
+            "title": "Communityrevision"
+          },
+          "communitySpecSha256": {
+            "type": "string",
+            "title": "Communityspecsha256"
+          },
+          "communityName": {
+            "type": "string",
+            "title": "Communityname"
+          },
+          "communityContributor": {
+            "type": "string",
+            "title": "Communitycontributor"
+          },
+          "communityLicense": {
+            "type": "string",
+            "title": "Communitylicense"
+          },
+          "importedSpec": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Importedspec"
+          },
+          "importedAt": {
+            "type": "string",
+            "title": "Importedat"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "communityEntryId",
+          "communityRevision",
+          "communitySpecSha256",
+          "communityName",
+          "communityContributor",
+          "communityLicense",
+          "importedSpec",
+          "importedAt"
+        ],
+        "title": "PackageCommunityOrigin"
+      },
+      "PackageRuleVersionEntry": {
+        "properties": {
+          "sourceRuleSetId": {
+            "type": "string",
+            "title": "Sourcerulesetid"
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "schemaVersion": {
+            "type": "integer",
+            "title": "Schemaversion"
+          },
+          "spec": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Spec"
+          },
+          "specSha256": {
+            "type": "string",
+            "title": "Specsha256"
+          },
+          "parentSourceRuleSetId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parentsourcerulesetid"
+          },
+          "origin": {
+            "type": "string",
+            "title": "Origin"
+          },
+          "stageSnapshotRefs": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Stagesnapshotrefs"
+          },
+          "contentPageSnapshotRefs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Contentpagesnapshotrefs"
+          },
+          "omittedStageBindings": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "search",
+                "detail",
+                "toc",
+                "content"
+              ]
+            },
+            "type": "array",
+            "title": "Omittedstagebindings"
+          },
+          "omittedContentPageCount": {
+            "type": "integer",
+            "title": "Omittedcontentpagecount",
+            "default": 0
+          },
+          "replayScope": {
+            "type": "string",
+            "enum": [
+              "FULL_CHAPTER_REPLAYABLE",
+              "SINGLE_PAGE_REPLAYABLE",
+              "PARTIAL_SAMPLES_ONLY",
+              "NO_SAMPLES"
+            ],
+            "title": "Replayscope",
+            "default": "NO_SAMPLES"
+          },
+          "restoredFromSourceRuleSetId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Restoredfromsourcerulesetid"
+          },
+          "changeSummary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Changesummary"
+          },
+          "createdAt": {
+            "type": "string",
+            "title": "Createdat"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "sourceRuleSetId",
+          "version",
+          "schemaVersion",
+          "spec",
+          "specSha256",
+          "origin",
+          "createdAt"
+        ],
+        "title": "PackageRuleVersionEntry"
+      },
+      "PackageSampleEntry": {
+        "properties": {
+          "sourceSnapshotId": {
+            "type": "string",
+            "title": "Sourcesnapshotid"
+          },
+          "stage": {
+            "type": "string",
+            "enum": [
+              "search",
+              "detail",
+              "toc",
+              "content"
+            ],
+            "title": "Stage"
+          },
+          "pageUrl": {
+            "type": "string",
+            "title": "Pageurl"
+          },
+          "requestedUrl": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requestedurl"
+          },
+          "requestMethod": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "GET",
+                  "POST"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requestmethod"
+          },
+          "requestBodySha256": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-fA-F0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requestbodysha256"
+          },
+          "observedRedirects": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observedredirects"
+          },
+          "inputKind": {
+            "type": "string",
+            "title": "Inputkind"
+          },
+          "encoding": {
+            "type": "string",
+            "title": "Encoding"
+          },
+          "sampleFormat": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "html",
+                  "json"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sampleformat"
+          },
+          "sha256": {
+            "type": "string",
+            "title": "Sha256"
+          },
+          "byteSize": {
+            "type": "integer",
+            "title": "Bytesize"
+          },
+          "capturedAt": {
+            "type": "string",
+            "title": "Capturedat"
+          },
+          "htmlBase64": {
+            "type": "string",
+            "title": "Htmlbase64"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "sourceSnapshotId",
+          "stage",
+          "pageUrl",
+          "inputKind",
+          "encoding",
+          "sha256",
+          "byteSize",
+          "capturedAt",
+          "htmlBase64"
+        ],
+        "title": "PackageSampleEntry"
+      },
+      "PackageSyncChanges": {
+        "properties": {
+          "projectFields": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Projectfields"
+          },
+          "draftFields": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Draftfields"
+          },
+          "addedVersions": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Addedversions"
+          },
+          "missingVersions": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Missingversions"
+          },
+          "changedVersions": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Changedversions"
+          },
+          "sampleChanges": {
+            "items": {
+              "$ref": "#/components/schemas/PackageSyncSampleChange"
+            },
+            "type": "array",
+            "title": "Samplechanges"
+          }
+        },
+        "type": "object",
+        "title": "PackageSyncChanges"
+      },
+      "PackageSyncConfirmRequest": {
+        "properties": {
+          "uploadId": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Uploadid"
+          },
+          "previewToken": {
+            "type": "string",
+            "maxLength": 2048,
+            "minLength": 1,
+            "title": "Previewtoken"
+          },
+          "targetStateSha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Targetstatesha256"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "uploadId",
+          "previewToken",
+          "targetStateSha256"
+        ],
+        "title": "PackageSyncConfirmRequest"
+      },
+      "PackageSyncConfirmResponse": {
+        "properties": {
+          "projectId": {
+            "type": "string",
+            "title": "Projectid"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "appendedVersionCount": {
+            "type": "integer",
+            "title": "Appendedversioncount"
+          },
+          "addedSnapshotCount": {
+            "type": "integer",
+            "title": "Addedsnapshotcount"
+          },
+          "alreadyApplied": {
+            "type": "boolean",
+            "title": "Alreadyapplied"
+          }
+        },
+        "type": "object",
+        "required": [
+          "projectId",
+          "revision",
+          "appendedVersionCount",
+          "addedSnapshotCount",
+          "alreadyApplied"
+        ],
+        "title": "PackageSyncConfirmResponse"
+      },
+      "PackageSyncConflict": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": [
+              "VERSION_CONTENT_CONFLICT",
+              "VERSION_SAMPLE_CONFLICT",
+              "MISSING_EXISTING_VERSION",
+              "NON_APPEND_VERSION"
+            ],
+            "title": "Code"
+          },
+          "versions": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Versions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "versions"
+        ],
+        "title": "PackageSyncConflict"
+      },
+      "PackageSyncPreviewRequest": {
+        "properties": {
+          "uploadId": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Uploadid"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "uploadId"
+        ],
+        "title": "PackageSyncPreviewRequest"
+      },
+      "PackageSyncPreviewResponse": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "UNCHANGED",
+              "PACKAGE_CHANGED",
+              "CLOUD_CHANGED",
+              "BOTH_CHANGED",
+              "NO_BASELINE"
+            ],
+            "title": "Status"
+          },
+          "baselineStatus": {
+            "type": "string",
+            "enum": [
+              "MATCHED",
+              "MISSING",
+              "DIFFERENT_SOURCE"
+            ],
+            "title": "Baselinestatus"
+          },
+          "baselineAt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Baselineat"
+          },
+          "targetRevision": {
+            "type": "integer",
+            "title": "Targetrevision"
+          },
+          "packageChanges": {
+            "$ref": "#/components/schemas/PackageSyncChanges"
+          },
+          "cloudChanges": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PackageSyncChanges"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "conflicts": {
+            "items": {
+              "$ref": "#/components/schemas/PackageSyncConflict"
+            },
+            "type": "array",
+            "title": "Conflicts"
+          },
+          "previewToken": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previewtoken"
+          },
+          "targetStateSha256": {
+            "type": "string",
+            "title": "Targetstatesha256"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "baselineStatus",
+          "targetRevision",
+          "packageChanges",
+          "conflicts",
+          "targetStateSha256"
+        ],
+        "title": "PackageSyncPreviewResponse"
+      },
+      "PackageSyncSampleChange": {
+        "properties": {
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "stages": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Stages"
+          },
+          "continuationPages": {
+            "type": "boolean",
+            "title": "Continuationpages"
+          }
+        },
+        "type": "object",
+        "required": [
+          "version",
+          "stages",
+          "continuationPages"
+        ],
+        "title": "PackageSyncSampleChange"
+      },
+      "ProjectPackageExportRequest": {
+        "properties": {
+          "includeSamples": {
+            "type": "boolean",
+            "title": "Includesamples",
+            "default": false
+          },
+          "snapshotIds": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snapshotids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ProjectPackageExportRequest"
+      },
+      "ProjectPackageImportConfirmRequest": {
+        "properties": {
+          "package": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Package"
+          },
+          "uploadId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uploadid"
+          },
+          "previewToken": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Previewtoken"
+          },
+          "importKey": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Importkey"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "previewToken"
+        ],
+        "title": "ProjectPackageImportConfirmRequest"
+      },
+      "ProjectPackageImportPreviewRequest": {
+        "properties": {
+          "package": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Package"
+          },
+          "uploadId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uploadid"
+          },
+          "importKey": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Importkey"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ProjectPackageImportPreviewRequest"
+      },
+      "ProjectPackageUploadRequest": {
+        "properties": {
+          "package": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Package"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "package"
+        ],
+        "title": "ProjectPackageUploadRequest"
+      },
+      "ProjectPackageV1": {
+        "properties": {
+          "packageVersion": {
+            "type": "integer",
+            "const": 1,
+            "title": "Packageversion",
+            "default": 1
+          },
+          "exportedAt": {
+            "type": "string",
+            "title": "Exportedat"
+          },
+          "sourceProjectId": {
+            "type": "string",
+            "title": "Sourceprojectid"
+          },
+          "projectName": {
+            "type": "string",
+            "title": "Projectname"
+          },
+          "kind": {
+            "type": "string",
+            "const": "novel",
+            "title": "Kind",
+            "default": "novel"
+          },
+          "baseUrl": {
+            "type": "string",
+            "title": "Baseurl"
+          },
+          "fetchStrategy": {
+            "type": "string",
+            "enum": [
+              "http",
+              "dynamic"
+            ],
+            "title": "Fetchstrategy",
+            "default": "http"
+          },
+          "currentVersionNumber": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currentversionnumber"
+          },
+          "draftSpec": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Draftspec"
+          },
+          "versions": {
+            "items": {
+              "$ref": "#/components/schemas/PackageRuleVersionEntry"
+            },
+            "type": "array",
+            "title": "Versions"
+          },
+          "communityOrigin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PackageCommunityOrigin"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "samplesIncluded": {
+            "type": "boolean",
+            "title": "Samplesincluded",
+            "default": false
+          },
+          "samples": {
+            "items": {
+              "$ref": "#/components/schemas/PackageSampleEntry"
+            },
+            "type": "array",
+            "title": "Samples"
+          },
+          "excludedLocalOnlyCategories": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Excludedlocalonlycategories"
+          },
+          "exportDiagnostics": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Exportdiagnostics"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "exportedAt",
+          "sourceProjectId",
+          "projectName",
+          "baseUrl"
+        ],
+        "title": "ProjectPackageV1"
+      },
+      "StartChainTestJobRequest": {
+        "properties": {
+          "sourceId": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Sourceid"
+          },
+          "ruleSetId": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Rulesetid"
+          },
+          "keyword": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Keyword"
+          },
+          "assertions": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChainAssertions"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "idempotencyKey": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idempotencykey"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "sourceId",
+          "ruleSetId",
+          "keyword"
+        ],
+        "title": "StartChainTestJobRequest"
+      },
+      "UpdateCloudProjectRequest": {
+        "properties": {
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Expectedrevision"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "baseUrl": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 512,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Baseurl"
+          },
+          "fetchStrategy": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "http",
+                  "dynamic"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fetchstrategy"
+          },
+          "draftSpec": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Draftspec"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expectedRevision"
+        ],
+        "title": "UpdateCloudProjectRequest"
+      },
+      "UserProfileResponse": {
+        "properties": {
+          "userId": {
+            "type": "string",
+            "title": "Userid"
+          },
+          "username": {
+            "type": "string",
+            "title": "Username"
+          },
+          "displayName": {
+            "type": "string",
+            "title": "Displayname"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "userId",
+          "username",
+          "displayName"
+        ],
+        "title": "UserProfileResponse"
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      }
+    }
+  }
+}

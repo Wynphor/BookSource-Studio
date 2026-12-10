@@ -10,6 +10,7 @@ from typing import Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response as FastApiResponse
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict
 
@@ -38,6 +39,10 @@ from .schemas import (
     ImportConfirmResponse,
     ImportPreviewResponse,
     ImportUploadResponse,
+    PackageSyncConfirmRequest,
+    PackageSyncConfirmResponse,
+    PackageSyncPreviewRequest,
+    PackageSyncPreviewResponse,
     ProjectPackageExportRequest,
     ProjectPackageImportConfirmRequest,
     ProjectPackageImportPreviewRequest,
@@ -48,7 +53,7 @@ from .schemas import (
     UserProfileResponse,
 )
 from .service import CloudService
-from .storage import PrivateObjectStorage
+from .storage import create_private_storage
 
 
 class CloudHealthResponse(BaseModel):
@@ -62,8 +67,9 @@ class CloudHealthResponse(BaseModel):
 class CloudAdapterCheckRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    spec: dict
+    spec: dict | None = None
     targetVersion: str
+    ruleSetId: str | None = None
 
 
 def _error_response(
@@ -90,7 +96,7 @@ def create_cloud_app(config: CloudConfig | None = None) -> FastAPI:
     run_cloud_migrations(cfg.database_url)
     engine = create_pg_engine(cfg.database_url)
     session_factory = create_cloud_session_factory(engine)
-    storage = PrivateObjectStorage(cfg.storage_dir, max_object_bytes=cfg.max_export_bytes)
+    storage = create_private_storage(cfg)
     auth_service = AuthService(
         session_factory,
         session_ttl_seconds=cfg.session_ttl_seconds,
@@ -104,8 +110,11 @@ def create_cloud_app(config: CloudConfig | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app_instance: FastAPI):
-        yield
-        engine.dispose()
+        try:
+            yield
+        finally:
+            storage.close()
+            engine.dispose()
 
     app = FastAPI(
         title="BookSource Studio Cloud API",
@@ -128,6 +137,14 @@ def create_cloud_app(config: CloudConfig | None = None) -> FastAPI:
         response.headers["X-Request-Id"] = request_id
         response.headers["Cache-Control"] = "no-store"
         return response
+
+    if cfg.allowed_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=cfg.allowed_origins,
+            allow_methods=["GET", "POST", "PATCH"],
+            allow_headers=["Authorization", "Content-Type"],
+        )
 
     @app.exception_handler(CloudAppError)
     async def handle_cloud_error(request: Request, exc: CloudAppError) -> JSONResponse:
@@ -182,6 +199,7 @@ def create_cloud_app(config: CloudConfig | None = None) -> FastAPI:
                 "worker-chain-tests",
                 "sqlite-readonly-import",
                 "sync-packages-v1",
+                "manual-package-sync",
                 "legado-3-export",
                 "code-novel-reader-export",
             ],
@@ -390,9 +408,15 @@ def create_cloud_app(config: CloudConfig | None = None) -> FastAPI:
     async def check_adapter(
         adapter_id: str,
         body: CloudAdapterCheckRequest,
-        _principal: Principal = Depends(require_principal),
+        principal: Principal = Depends(require_principal),
     ) -> AdapterCheckResult:
-        return cloud_service.check_adapter(adapter_id, body.spec, body.targetVersion)
+        return cloud_service.check_adapter(
+            adapter_id,
+            body.spec,
+            body.targetVersion,
+            owner_id=principal.user_id,
+            rule_set_id=body.ruleSetId,
+        )
 
     @app.post("/api/v1/sources/{source_id}/export", response_model=CloudExportResponse, tags=["exports"])
     async def export_rule_version(
@@ -426,6 +450,13 @@ def create_cloud_app(config: CloudConfig | None = None) -> FastAPI:
 
     # ---- Sync Packages & Owner-Verified Import Uploads ----
 
+    @app.get("/api/v1/projects/{project_id}/package/samples", response_model=list[CloudSnapshotSummary], tags=["sync"])
+    async def list_package_samples(
+        project_id: str,
+        principal: Principal = Depends(require_principal),
+    ) -> list[CloudSnapshotSummary]:
+        return cloud_service.list_package_samples(principal.user_id, project_id)
+
     @app.post("/api/v1/projects/{project_id}/package/export", response_model=ProjectPackageV1, tags=["sync"])
     async def export_project_package(
         project_id: str,
@@ -433,6 +464,25 @@ def create_cloud_app(config: CloudConfig | None = None) -> FastAPI:
         principal: Principal = Depends(require_principal),
     ) -> ProjectPackageV1:
         return cloud_service.export_project_package(principal.user_id, project_id, body)
+
+    @app.post("/api/v1/projects/{project_id}/package/sync/preview", response_model=PackageSyncPreviewResponse, tags=["sync"])
+    async def preview_package_sync(
+        project_id: str,
+        body: PackageSyncPreviewRequest,
+        principal: Principal = Depends(require_principal),
+    ) -> PackageSyncPreviewResponse:
+        return cloud_service.importer.preview_package_sync(principal.user_id, project_id, body.uploadId)
+
+    @app.post("/api/v1/projects/{project_id}/package/sync/confirm", response_model=PackageSyncConfirmResponse, tags=["sync"])
+    async def confirm_package_sync(
+        project_id: str,
+        body: PackageSyncConfirmRequest,
+        principal: Principal = Depends(require_principal),
+    ) -> PackageSyncConfirmResponse:
+        return cloud_service.importer.confirm_package_sync(
+            principal.user_id, project_id, upload_id=body.uploadId, preview_token=body.previewToken,
+            target_state_sha256=body.targetStateSha256,
+        )
 
     @app.post("/api/v1/import/uploads", response_model=ImportUploadResponse, status_code=201, tags=["sync"])
     async def upload_import_package(

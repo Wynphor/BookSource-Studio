@@ -39,6 +39,7 @@ class Website(Base):
         String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
     )
     base_url: Mapped[str] = mapped_column(String(512), nullable=False)
+    entry_book_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     fetch_strategy: Mapped[str] = mapped_column(String(32), nullable=False, default="http")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
 
@@ -89,6 +90,11 @@ class RuleSet(Base):
 
     source: Mapped[SourceModel] = relationship(back_populates="rule_sets")
     samples: Mapped[list[RuleSetSample]] = relationship(back_populates="rule_set", cascade="all, delete-orphan")
+    content_pages: Mapped[list[RuleSetContentPage]] = relationship(
+        back_populates="rule_set",
+        cascade="all, delete-orphan",
+        order_by="RuleSetContentPage.page_index",
+    )
 
 
 class PageSnapshot(Base):
@@ -108,12 +114,31 @@ class PageSnapshot(Base):
     sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     byte_size: Mapped[int] = mapped_column(Integer, nullable=False)
     encoding: Mapped[str] = mapped_column(String(32), nullable=False, default="utf-8")
+    sample_format: Mapped[str | None] = mapped_column(String(16), nullable=True)
     page_url: Mapped[str] = mapped_column(String(1024), nullable=False, default="")
     input_kind: Mapped[str] = mapped_column(String(32), nullable=False, default="manual")
     captured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
 
     website: Mapped[Website] = relationship(back_populates="snapshots")
     rule_set_links: Mapped[list[RuleSetSample]] = relationship(back_populates="snapshot")
+
+
+class SnapshotRetentionPolicy(Base):
+    __tablename__ = "snapshot_retention_policies"
+
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True)
+    retention_days: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
+class PendingSnapshotDeletion(Base):
+    __tablename__ = "pending_snapshot_deletions"
+    __table_args__ = (Index("ix_pending_snapshot_deletions_project", "project_id"),)
+
+    snapshot_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
+    rel_path: Mapped[str] = mapped_column(String(256), nullable=False, unique=True)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    byte_size: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
 class RuleSetSample(Base):
@@ -129,6 +154,67 @@ class RuleSetSample(Base):
 
     rule_set: Mapped[RuleSet] = relationship(back_populates="samples")
     snapshot: Mapped[PageSnapshot] = relationship(back_populates="rule_set_links")
+
+
+class RuleSetContentPage(Base):
+    __tablename__ = "rule_set_content_pages"
+    __table_args__ = (Index("ix_rule_set_content_pages_snapshot_id", "snapshot_id"),)
+
+    rule_set_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("rule_sets.id", ondelete="CASCADE"), primary_key=True
+    )
+    page_index: Mapped[int] = mapped_column(Integer, primary_key=True)
+    snapshot_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("page_snapshots.id", ondelete="RESTRICT"), nullable=False
+    )
+
+    rule_set: Mapped[RuleSet] = relationship(back_populates="content_pages")
+    snapshot: Mapped[PageSnapshot] = relationship()
+
+
+class SourceDraftContentPages(Base):
+    __tablename__ = "source_draft_content_pages"
+
+    source_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("source_models.id", ondelete="CASCADE"), primary_key=True
+    )
+    content_pages_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class ContentPageAlias(Base):
+    __tablename__ = "content_page_aliases"
+
+    snapshot_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("page_snapshots.id", ondelete="CASCADE"), primary_key=True
+    )
+    requested_url: Mapped[str] = mapped_column(String(1024), nullable=False)
+
+
+class SnapshotRequestEvidence(Base):
+    __tablename__ = "snapshot_request_evidence"
+
+    snapshot_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("page_snapshots.id", ondelete="CASCADE"), primary_key=True
+    )
+    request_method: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    request_body_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    observed_redirects_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class TestCase(Base):
+    __tablename__ = "test_cases"
+    __table_args__ = (Index("ix_test_cases_project_updated", "project_id", "updated_at"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    inputs_json: Mapped[str] = mapped_column(Text, nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
 
 
 class TestRun(Base):
@@ -161,6 +247,29 @@ class TestRun(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
 
     results: Mapped[list[TestResult]] = relationship(back_populates="test_run", cascade="all, delete-orphan")
+
+
+class TestRunPagination(Base):
+    __tablename__ = "test_run_pagination"
+
+    test_run_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("test_runs.id", ondelete="CASCADE"), primary_key=True
+    )
+    content_verification_scope: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    content_page_refs_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    content_pagination_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class TestRunEntry(Base):
+    __tablename__ = "test_run_entries"
+
+    test_run_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("test_runs.id", ondelete="CASCADE"), primary_key=True
+    )
+    chain_mode: Mapped[str] = mapped_column(String(32), nullable=False, default="full_chain")
+    entry_book_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    unverified_stages_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    test_case_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class TestResult(Base):

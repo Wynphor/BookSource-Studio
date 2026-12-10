@@ -1,5 +1,27 @@
 {
   "$defs": {
+    "ContentPaginationRule": {
+      "additionalProperties": false,
+      "description": "Intra-chapter pagination rule for multi-page chapter bodies.",
+      "properties": {
+        "nextPageUrl": {
+          "$ref": "#/$defs/FieldRule"
+        },
+        "maxPages": {
+          "default": 20,
+          "description": "Maximum number of pages (including page 1) allowed within a single chapter.",
+          "maximum": 50,
+          "minimum": 2,
+          "title": "Maxpages",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "nextPageUrl"
+      ],
+      "title": "ContentPaginationRule",
+      "type": "object"
+    },
     "ContentStage": {
       "additionalProperties": false,
       "description": "Chapter content extraction stage.",
@@ -11,6 +33,17 @@
           "anyOf": [
             {
               "$ref": "#/$defs/FieldRule"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "pagination": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContentPaginationRule"
             },
             {
               "type": "null"
@@ -83,10 +116,150 @@
       "title": "DetailStage",
       "type": "object"
     },
+    "ExploreCategory": {
+      "additionalProperties": false,
+      "description": "Single explore/discovery category entry compatible with Legado exploreUrl.",
+      "properties": {
+        "title": {
+          "maxLength": 80,
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "url": {
+          "maxLength": 512,
+          "minLength": 8,
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "url"
+      ],
+      "title": "ExploreCategory",
+      "type": "object"
+    },
+    "ExploreStage": {
+      "additionalProperties": false,
+      "description": "Optional novel explore/discovery page extraction stage (GET + UTF-8).",
+      "properties": {
+        "method": {
+          "const": "GET",
+          "default": "GET",
+          "title": "Method",
+          "type": "string"
+        },
+        "charset": {
+          "const": "utf-8",
+          "default": "utf-8",
+          "title": "Charset",
+          "type": "string"
+        },
+        "categories": {
+          "items": {
+            "$ref": "#/$defs/ExploreCategory"
+          },
+          "maxItems": 20,
+          "minItems": 1,
+          "title": "Categories",
+          "type": "array"
+        },
+        "listRuleType": {
+          "anyOf": [
+            {
+              "enum": [
+                "css_v1",
+                "xpath",
+                "jsonpath"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "List rule engine: 'css_v1' (default when omitted), 'xpath', or 'jsonpath'.",
+          "title": "Listruletype"
+        },
+        "listSelector": {
+          "maxLength": 240,
+          "minLength": 1,
+          "title": "Listselector",
+          "type": "string"
+        },
+        "title": {
+          "$ref": "#/$defs/FieldRule"
+        },
+        "bookUrl": {
+          "$ref": "#/$defs/FieldRule"
+        },
+        "author": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FieldRule"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "coverUrl": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FieldRule"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "description": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FieldRule"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "categories",
+        "listSelector",
+        "title",
+        "bookUrl"
+      ],
+      "title": "ExploreStage",
+      "type": "object"
+    },
     "FieldRule": {
       "additionalProperties": false,
-      "description": "Single declarative CSS extraction rule for a scalar or item-relative field.",
+      "description": "Single declarative extraction rule (css_v1, xpath, or jsonpath) plus optional regex.",
       "properties": {
+        "ruleType": {
+          "anyOf": [
+            {
+              "enum": [
+                "css_v1",
+                "xpath",
+                "jsonpath"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Extraction rule engine: 'css_v1' (default when omitted), 'xpath', or 'jsonpath'.",
+          "title": "Ruletype"
+        },
         "selector": {
           "anyOf": [
             {
@@ -97,7 +270,7 @@
             }
           ],
           "default": null,
-          "description": "CSS selector within the v1 subset. Required unless scope is 'self'.",
+          "description": "CSS selector, XPath, or JSONPath expression. Required unless scope is 'self'.",
           "title": "Selector"
         },
         "extract": {
@@ -132,6 +305,18 @@
           ],
           "title": "Scope",
           "type": "string"
+        },
+        "regex": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RegexRule"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional post-extraction regex match/capture rule applied to extracted text."
         }
       },
       "required": [
@@ -140,21 +325,123 @@
       "title": "FieldRule",
       "type": "object"
     },
+    "RegexRule": {
+      "additionalProperties": false,
+      "description": "Optional post-extraction regex match/capture rule applied to extracted text.",
+      "properties": {
+        "pattern": {
+          "description": "Regular expression pattern applied to extracted text.",
+          "title": "Pattern",
+          "type": "string"
+        },
+        "group": {
+          "default": 0,
+          "description": "Capture group index (0 = full match, 1..20 = capturing group).",
+          "title": "Group",
+          "type": "integer"
+        },
+        "flags": {
+          "anyOf": [
+            {
+              "enum": [
+                "",
+                "i",
+                "m",
+                "s",
+                "im",
+                "is",
+                "ms",
+                "ims"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional regex flags subset from 'i', 'm', 's'.",
+          "title": "Flags"
+        }
+      },
+      "required": [
+        "pattern"
+      ],
+      "title": "RegexRule",
+      "type": "object"
+    },
+    "SearchFormField": {
+      "additionalProperties": false,
+      "description": "Ordered key-value form field for POST application/x-www-form-urlencoded search.",
+      "properties": {
+        "name": {
+          "maxLength": 120,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "value": {
+          "maxLength": 512,
+          "title": "Value",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "value"
+      ],
+      "title": "SearchFormField",
+      "type": "object"
+    },
     "SearchStage": {
       "additionalProperties": false,
-      "description": "Novel search page extraction stage (GET + UTF-8).",
+      "description": "Novel search page extraction stage (GET/POST, UTF-8/GBK, optional explicit cross-origin).",
       "properties": {
         "method": {
-          "const": "GET",
           "default": "GET",
+          "enum": [
+            "GET",
+            "POST"
+          ],
           "title": "Method",
           "type": "string"
         },
         "charset": {
-          "const": "utf-8",
           "default": "utf-8",
+          "enum": [
+            "utf-8",
+            "gbk"
+          ],
           "title": "Charset",
           "type": "string"
+        },
+        "responseCharset": {
+          "anyOf": [
+            {
+              "enum": [
+                "utf-8",
+                "gbk"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Responsecharset"
+        },
+        "allowedOrigin": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Allowedorigin"
         },
         "urlTemplate": {
           "maxLength": 512,
@@ -162,8 +449,43 @@
           "title": "Urltemplate",
           "type": "string"
         },
+        "formFields": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/SearchFormField"
+              },
+              "maxItems": 32,
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Formfields"
+        },
+        "listRuleType": {
+          "anyOf": [
+            {
+              "enum": [
+                "css_v1",
+                "xpath",
+                "jsonpath"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "List rule engine: 'css_v1' (default when omitted), 'xpath', or 'jsonpath'.",
+          "title": "Listruletype"
+        },
         "listSelector": {
-          "maxLength": 160,
+          "maxLength": 240,
           "minLength": 1,
           "title": "Listselector",
           "type": "string"
@@ -199,8 +521,26 @@
       "additionalProperties": false,
       "description": "Table of contents extraction stage.",
       "properties": {
+        "listRuleType": {
+          "anyOf": [
+            {
+              "enum": [
+                "css_v1",
+                "xpath",
+                "jsonpath"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "List rule engine: 'css_v1' (default when omitted), 'xpath', or 'jsonpath'.",
+          "title": "Listruletype"
+        },
         "listSelector": {
-          "maxLength": 160,
+          "maxLength": 240,
           "minLength": 1,
           "title": "Listselector",
           "type": "string"
@@ -253,6 +593,22 @@
       "title": "Baseurl",
       "type": "string"
     },
+    "responseCharset": {
+      "anyOf": [
+        {
+          "enum": [
+            "utf-8",
+            "gbk"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Responsecharset"
+    },
     "search": {
       "$ref": "#/$defs/SearchStage"
     },
@@ -264,6 +620,17 @@
     },
     "content": {
       "$ref": "#/$defs/ContentStage"
+    },
+    "explore": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ExploreStage"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     }
   },
   "required": [

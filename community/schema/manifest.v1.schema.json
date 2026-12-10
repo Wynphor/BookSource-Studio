@@ -1,5 +1,162 @@
 {
   "$defs": {
+    "PublicPaginationEvidence": {
+      "additionalProperties": false,
+      "description": "Sanitized pagination chain evidence safe for static community manifest publication.",
+      "properties": {
+        "verificationScope": {
+          "enum": [
+            "FIRST_PAGE_SAMPLE",
+            "FULL_CHAPTER_VERIFIED",
+            "FULL_CHAPTER_PENDING",
+            "FAILED"
+          ],
+          "title": "Verificationscope",
+          "type": "string"
+        },
+        "stopReason": {
+          "enum": [
+            "SINGLE_PAGE",
+            "NO_NEXT_LINK",
+            "FIRST_PAGE_NO_NEXT_LINK",
+            "NEXT_CHAPTER_BOUNDARY",
+            "FIRST_PAGE_ONLY",
+            "MISSING_NEXT_PAGE",
+            "UNCONSUMED_CONTINUATIONS",
+            "AMBIGUOUS_NEXT_URL",
+            "CYCLE_DETECTED",
+            "DUPLICATE_CONTENT",
+            "MAX_PAGES_EXCEEDED",
+            "INVALID_NEXT_URL",
+            "EMPTY_CONTINUATION_BODY",
+            "FETCH_FAILED"
+          ],
+          "title": "Stopreason",
+          "type": "string"
+        },
+        "pageCount": {
+          "maximum": 50,
+          "minimum": 1,
+          "title": "Pagecount",
+          "type": "integer"
+        },
+        "contentSampleSha256": {
+          "title": "Contentsamplesha256",
+          "type": "string"
+        },
+        "continuationPageRefs": {
+          "items": {
+            "$ref": "#/$defs/PublicPaginationPageEvidence"
+          },
+          "maxItems": 49,
+          "title": "Continuationpagerefs",
+          "type": "array"
+        },
+        "pages": {
+          "items": {
+            "$ref": "#/$defs/PublicPaginationPageEvidence"
+          },
+          "maxItems": 51,
+          "minItems": 1,
+          "title": "Pages",
+          "type": "array"
+        }
+      },
+      "required": [
+        "verificationScope",
+        "stopReason",
+        "pageCount",
+        "contentSampleSha256",
+        "pages"
+      ],
+      "title": "PublicPaginationEvidence",
+      "type": "object"
+    },
+    "PublicPaginationPageEvidence": {
+      "additionalProperties": false,
+      "description": "Sanitized single-page trace inside public pagination evidence (no sampled URLs, HTML, cookies, or paths).",
+      "properties": {
+        "pageIndex": {
+          "maximum": 50,
+          "minimum": 1,
+          "title": "Pageindex",
+          "type": "integer"
+        },
+        "sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sha256"
+        },
+        "byteSize": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Bytesize"
+        },
+        "status": {
+          "enum": [
+            "merged",
+            "stopped",
+            "failed"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "stopReason": {
+          "anyOf": [
+            {
+              "enum": [
+                "SINGLE_PAGE",
+                "NO_NEXT_LINK",
+                "FIRST_PAGE_NO_NEXT_LINK",
+                "NEXT_CHAPTER_BOUNDARY",
+                "FIRST_PAGE_ONLY",
+                "MISSING_NEXT_PAGE",
+                "UNCONSUMED_CONTINUATIONS",
+                "AMBIGUOUS_NEXT_URL",
+                "CYCLE_DETECTED",
+                "DUPLICATE_CONTENT",
+                "MAX_PAGES_EXCEEDED",
+                "INVALID_NEXT_URL",
+                "EMPTY_CONTINUATION_BODY",
+                "FETCH_FAILED"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Stopreason"
+        },
+        "redirected": {
+          "default": false,
+          "title": "Redirected",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "pageIndex",
+        "status"
+      ],
+      "title": "PublicPaginationPageEvidence",
+      "type": "object"
+    },
     "PublicStageEvidence": {
       "additionalProperties": false,
       "description": "Sanitized per-stage test summary safe for public community publication.",
@@ -100,6 +257,62 @@
         "specSha256": {
           "title": "Specsha256",
           "type": "string"
+        },
+        "paginationEvidence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PublicPaginationEvidence"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "searchRequestMethod": {
+          "anyOf": [
+            {
+              "enum": [
+                "GET",
+                "POST"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Searchrequestmethod"
+        },
+        "searchRequestBodySha256": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Searchrequestbodysha256"
+        },
+        "searchObservedRedirects": {
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Searchobservedredirects"
         }
       },
       "required": [

@@ -205,7 +205,7 @@ async def test_p1_01_unified_timeout_budget_and_nonblocking_dns(tmp_path: Path) 
             proj = await client.post(
                 "/api/v1/projects",
                 headers=headers,
-                json={"name": "DNS Nonblocking", "baseUrl": "https://example.com"},
+                json={"name": "DNS Nonblocking", "baseUrl": "https://slow-dns.example.test"},
             )
             wid = proj.json()["project"]["websiteId"]
 

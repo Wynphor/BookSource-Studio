@@ -1,6 +1,7 @@
 <template>
   <section class="card" data-testid="workbench-view">
     <h2>本地同源工作台（P3 模型审查、规则修复与多格式）</h2>
+    <p><RouterLink to="/cloud" data-testid="workbench-cloud-link">进入云端工作台</RouterLink></p>
     <div data-testid="same-origin-status">
       状态：<strong>{{ statusText }}</strong>
     </div>
@@ -14,11 +15,32 @@
       <p>连接模式：<code>{{ capabilities.mode }}</code> · API 版本：<code>{{ capabilities.apiVersion }}</code></p>
       <p>可用能力：{{ capabilities.features.join(', ') }}</p>
       <p>已注册适配器：{{ capabilities.adapters.map((a) => `${a.displayName} (${a.adapterVersion})`).join(', ') }}</p>
+      <div
+        v-if="capabilities.acquisitionPolicy"
+        class="card"
+        style="margin-top: 8px; background: #f8fafc; font-size: 0.9em;"
+        data-testid="acquisition-policy-summary"
+      >
+        <div>
+          <strong>采集与浏览器边界声明：</strong>
+          运行模式 <code>{{ capabilities.acquisitionPolicy.runtimeMode }}</code> ·
+          动态采集 <code>{{ capabilities.acquisitionPolicy.dynamicFetchScope }}</code>
+          ({{ capabilities.acquisitionPolicy.dynamicFetchEnabled ? '白名单测试已启用' : '生产已关闭' }}) ·
+          交互专用浏览器 <code>{{ capabilities.acquisitionPolicy.interactiveBrowserScope }}</code>
+          ({{ capabilities.acquisitionPolicy.interactiveBrowserEnabled ? '白名单测试已启用' : '生产已关闭' }})
+        </div>
+        <div>
+          HTTP 生产校验：{{ capabilities.acquisitionPolicy.httpGuarantees.join('；') }}
+        </div>
+        <div style="color: #475569;">
+          {{ (capabilities.acquisitionPolicy.playwrightBoundaryNotes ?? []).join(' ') }}
+        </div>
+      </div>
     </div>
 
     <div v-if="capabilities" class="card" data-testid="projects-panel">
       <h3>项目管理（SQLite 持久化）</h3>
-      <div style="display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; align-items: end;">
+      <div style="display: grid; grid-template-columns: 1fr 1fr 1fr auto; gap: 8px; align-items: end;">
         <label>
           新项目名称：
           <input v-model="newProjectName" type="text" style="width: 100%" data-testid="new-project-name-input" placeholder="示例小说站" />
@@ -26,6 +48,10 @@
         <label>
           站点基准 HTTPS URL：
           <input v-model="newProjectBaseUrl" type="text" style="width: 100%" data-testid="new-project-baseurl-input" placeholder="https://fixture.example.test" />
+        </label>
+        <label>
+          从书籍详情链接开始（可选）：
+          <input v-model="newProjectBookUrl" type="text" style="width: 100%" data-testid="new-project-bookurl-input" placeholder="https://example.com/book/123/" />
         </label>
         <button type="button" :disabled="busy" data-testid="create-project-btn" @click="handleCreateProject">
           创建小说项目
@@ -119,10 +145,21 @@
       </div>
     </div>
 
+    <ProjectBackupPanel
+      v-if="capabilities?.features.includes('local-project-backup-restore')"
+      :project-id="activeDetail?.project.projectId"
+      :project-revision="activeDetail?.project.revision"
+      :snapshot-inventory-version="snapshotInventoryVersion"
+      @restored="handleProjectRestored"
+    />
+
     <div v-if="activeDetail" data-testid="active-project-workspace">
       <div class="card" data-testid="active-project-header">
         <strong>当前项目：{{ activeDetail.project.name }}</strong> ·
-        基准站 <code>{{ activeDetail.project.baseUrl }}</code> ·
+        基准站 <code data-testid="project-base-url">{{ activeDetail.project.baseUrl }}</code> ·
+        <template v-if="activeDetail.project.entryBookUrl">
+          书籍入口 <code data-testid="project-entry-book-url">{{ activeDetail.project.entryBookUrl }}</code> ·
+        </template>
         Revision <code data-testid="project-revision-badge">{{ activeDetail.project.revision }}</code> ·
         当前版本 <code>{{ activeDetail.project.currentVersionNumber ? `v${activeDetail.project.currentVersionNumber}` : '草稿' }}</code> ·
         测试状态：
@@ -198,12 +235,23 @@
         </div>
       </div>
 
+      <SnapshotRetentionPanel
+        v-if="capabilities?.features.includes('local-snapshot-retention')"
+        :key="activeDetail.project.projectId"
+        :project-id="activeDetail.project.projectId"
+        @cleaned="snapshotInventoryVersion += 1"
+      />
+
       <StageSamplesPanel
         :key="activeDetail.project.projectId"
+        :project-id="activeDetail.project.projectId"
         :website-id="activeDetail.project.websiteId"
         :base-url="activeDetail.project.baseUrl"
         :expected-revision="activeDetail.project.revision"
+        :draft-spec="activeDetail.draftSpec"
         :stage-snapshots="activeDetail.stageSnapshots ?? {}"
+        :content-continuation-snapshots="activeDetail.contentContinuationSnapshots ?? []"
+        :initial-book-url="activeBookUrl"
         :on-reload="reloadActiveProject"
         @job-started="handleJobStarted"
       />
@@ -214,6 +262,7 @@
         :expected-revision="activeDetail.project.revision"
         :draft-spec="activeDetail.draftSpec"
         :stage-snapshots="activeDetail.stageSnapshots ?? {}"
+        :content-continuation-snapshots="activeDetail.contentContinuationSnapshots ?? []"
         :on-reload="reloadActiveProject"
       />
 
@@ -237,8 +286,11 @@
         :versions="activeDetail.versions ?? []"
         :latest-test-run="activeDetail.latestTestRun ?? null"
         :test-runs="activeDetail.testRuns ?? []"
+        :test-cases-enabled="capabilities?.features.includes('local-test-cases')"
         :exports="activeDetail.exports ?? []"
         :adapters="capabilities?.adapters ?? []"
+        :stage-snapshots="activeDetail.stageSnapshots ?? {}"
+        :initial-book-url="activeBookUrl"
         :on-reload="reloadActiveProject"
         @trigger-repair="handleTriggerRepair"
       />
@@ -308,8 +360,8 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
-import { useRoute } from 'vue-router';
+import { computed, onMounted, ref, watch } from 'vue';
+import { RouterLink, useRoute, useRouter } from 'vue-router';
 import {
   ApiClientError,
   bootstrapSameOrigin,
@@ -335,6 +387,8 @@ import ChainTestAndExportPanel from '../components/workbench/ChainTestAndExportP
 import CommunitySubmissionPanel from '../components/workbench/CommunitySubmissionPanel.vue';
 import DebugInspectorPanel from '../components/workbench/DebugInspectorPanel.vue';
 import JobsMonitorPanel from '../components/workbench/JobsMonitorPanel.vue';
+import ProjectBackupPanel from '../components/workbench/ProjectBackupPanel.vue';
+import SnapshotRetentionPanel from '../components/workbench/SnapshotRetentionPanel.vue';
 import RepairAndReviewPanel, { type RepairTriggerInput } from '../components/workbench/RepairAndReviewPanel.vue';
 import RuleEditorPanel from '../components/workbench/RuleEditorPanel.vue';
 import StageSamplesPanel from '../components/workbench/StageSamplesPanel.vue';
@@ -346,6 +400,7 @@ import {
 } from '../utils/communityCatalog';
 
 const route = useRoute();
+const router = useRouter();
 
 const localEnginePage = isServedByLocalEngine();
 const statusText = ref(localEnginePage ? '正在连接同源引擎...' : '需要本机引擎');
@@ -359,6 +414,7 @@ const requestedProjectId = ref<string | null>(null);
 const watchedJobId = ref<string | null>(null);
 const repairTrigger = ref<RepairTriggerInput | null>(null);
 const aiConfigVersion = ref(0);
+const snapshotInventoryVersion = ref(0);
 const communityUpdateState = ref<{
   entry: CommunityIndexEntry;
   spec: Record<string, unknown>;
@@ -373,6 +429,11 @@ const fileImportError = ref('');
 let projectSwitchSeq = 0;
 let repairTriggerSeq = 0;
 
+async function handleProjectRestored(projectId: string) {
+  await openProject(projectId);
+  await refreshProjects();
+}
+
 function handleJobStarted(jobId: string) {
   watchedJobId.value = jobId;
 }
@@ -385,6 +446,23 @@ function handleTriggerRepair(payload: Omit<RepairTriggerInput, 'seq'>) {
 }
 const newProjectName = ref('示例小说站');
 const newProjectBaseUrl = ref('https://fixture.example.test');
+const newProjectBookUrl = ref('');
+const activeBookUrl = computed(
+  () => activeDetail.value?.project.entryBookUrl || activeDetail.value?.stageSnapshots?.detail?.pageUrl || '',
+);
+
+watch(newProjectBookUrl, (val) => {
+  const trimmed = val.trim();
+  if (!trimmed) return;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:') {
+      newProjectBaseUrl.value = parsed.origin;
+    }
+  } catch {
+    // keep current baseUrl while typing partial URL
+  }
+});
 
 const sampleHtml = ref(
   '<article id="chapter"><h1 class="chapter-heading">第一章</h1><div id="chapter-content"><p>示例正文</p></div></article>',
@@ -422,6 +500,7 @@ const minimalSpec = {
 
 function verificationLabel(status: string): string {
   if (status === 'PASSED') return 'PASSED (四段通过)';
+  if (status === 'PARTIAL_PASSED') return 'PARTIAL_PASSED (三段通过·搜索未验证)';
   if (status === 'FAILED') return 'FAILED (存在失败)';
   if (status === 'STALE') return 'STALE (旧测试结果已过期)';
   return 'UNTESTED (待验证)';
@@ -443,6 +522,9 @@ async function openProject(projectId: string) {
     const detail = await getProjectDetail(projectId);
     if (seq !== projectSwitchSeq || requestedProjectId.value !== projectId) return;
     activeDetail.value = detail;
+    if (route.query.projectId !== detail.project.projectId) {
+      void router.replace({ query: { ...route.query, projectId: detail.project.projectId } });
+    }
     await refreshProjects(seq);
   } catch (err) {
     if (seq !== projectSwitchSeq || requestedProjectId.value !== projectId) return;
@@ -471,14 +553,18 @@ async function handleCreateProject() {
   busy.value = true;
   errorText.value = '';
   try {
+    const trimmedBookUrl = newProjectBookUrl.value.trim();
+    const trimmedBaseUrl = newProjectBaseUrl.value.trim();
     const detail = await createProject({
       name: newProjectName.value.trim(),
-      baseUrl: newProjectBaseUrl.value.trim(),
+      baseUrl: trimmedBaseUrl || undefined,
+      bookUrl: trimmedBookUrl || undefined,
       fetchStrategy: 'http',
     });
     if (seq !== projectSwitchSeq) return;
     requestedProjectId.value = detail.project.projectId;
     activeDetail.value = detail;
+    void router.replace({ query: { ...route.query, projectId: detail.project.projectId } });
     await refreshProjects(seq);
   } catch (err) {
     if (seq !== projectSwitchSeq) return;

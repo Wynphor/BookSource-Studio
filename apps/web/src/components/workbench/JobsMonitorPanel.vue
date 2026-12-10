@@ -61,7 +61,13 @@
         </div>
         <div style="margin-top: 4px;">{{ job.message }}</div>
         <div v-if="job.errorCode" style="color: #b91c1c;">
-          错误：<code>{{ job.errorCode }}</code> — {{ job.errorMessage }}
+          错误：<code>{{ job.errorCode }}</code>
+          <span v-if="job.result?.category"> · 分类：<code>{{ job.result.category }}</code></span>
+          <span v-if="job.result?.step"> · 步骤：<code>{{ job.result.step }}</code></span>
+          — {{ job.errorMessage }}
+          <div v-if="job.result?.recoveryHint" style="color: #7f1d1d;">
+            建议：{{ job.result.recoveryHint }}
+          </div>
         </div>
       </div>
     </div>

@@ -1,5 +1,5 @@
 {
-  "catalogSha256": "4783a74fe91344658ffb6d7e67788ea7a80d129b587585533bbb31e3ee93066a",
+  "catalogSha256": "77c0473a75951444383dee72f254bbff31871d5dc48d602fd8050311fa9701c4",
   "entries": [
     {
       "adapters": [
@@ -98,6 +98,7 @@
           "expectedBookTitle"
         ],
         "evidenceType": "controlled-fixture",
+        "paginationEvidence": null,
         "samplesFingerprint": "1258376f861bbb92107f89e4baf9b6d93a9493bdfe7b64c9184f0b38ea149930",
         "sourceVersionNumber": 1,
         "specSha256": "868683c305d58852d86ad8958c83f0fd6cbd5760fc7dc2fced45f57eb4020c84",
@@ -202,6 +203,7 @@
           "expectedBookTitle"
         ],
         "evidenceType": "controlled-fixture",
+        "paginationEvidence": null,
         "samplesFingerprint": "7ad396b0caca1a33b2b4b209817cede55dc077153d0d2dab646edca989b82691",
         "sourceVersionNumber": 1,
         "specSha256": "f34df1a7bea94713afd6d3fea9157ea5f949d9ec364b46cbae27ad23e454ea90",

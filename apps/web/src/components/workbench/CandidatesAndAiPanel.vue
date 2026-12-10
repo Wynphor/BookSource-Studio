@@ -3,6 +3,16 @@
     <h3>3. 启发式候选与手动 OpenAI-compatible Provider</h3>
 
     <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px;">
+      <label>
+        分析范围：
+        <select v-model="heuristicStage" data-testid="heuristic-stage-select">
+          <option value="all">all (全量已绑定阶段)</option>
+          <option value="search">search (仅搜索)</option>
+          <option value="detail">detail (仅详情)</option>
+          <option value="toc">toc (仅目录)</option>
+          <option value="content">content (仅正文)</option>
+        </select>
+      </label>
       <button type="button" :disabled="busy" data-testid="run-heuristic-btn" @click="runHeuristic">
         运行启发式规则分析
       </button>
@@ -12,8 +22,48 @@
     </div>
 
     <details style="margin-bottom: 12px;" data-testid="ai-provider-section">
-      <summary style="cursor: pointer; font-weight: 600;">手动配置 OpenAI-compatible Provider 与任务绑定</summary>
+      <summary style="cursor: pointer; font-weight: 600;">手动配置多协议 AI Provider、系统凭据与任务绑定</summary>
       <div class="card" style="margin-top: 8px;">
+        <div
+          v-if="credentialStoreStatus"
+          class="card"
+          style="margin-bottom: 8px; padding: 8px 10px; background: #f8fafc;"
+          :style="credentialStoreStatus.mode === 'unavailable' ? { borderColor: '#b91c1c', background: '#fef2f2' } : {}"
+          data-testid="ai-credential-store-banner"
+        >
+          <div style="display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; align-items: center;">
+            <div>
+              <strong>凭据存储模式：</strong>
+              <code data-testid="ai-credential-mode-badge">{{ credentialStoreStatus.mode }}</code> ·
+              OS 后端：<code>{{ credentialStoreStatus.osBackendName }}</code>
+              ({{ credentialStoreStatus.osBackendAvailable ? '可用' : '不可用' }})
+            </div>
+            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+              <button
+                v-if="credentialStoreStatus.mode !== 'session_memory'"
+                type="button"
+                :disabled="busy"
+                data-testid="enable-session-memory-btn"
+                @click="switchCredentialMode('session_memory')"
+              >
+                启用会话内存模式
+              </button>
+              <button
+                v-if="credentialStoreStatus.mode === 'session_memory' && credentialStoreStatus.osBackendAvailable"
+                type="button"
+                :disabled="busy"
+                data-testid="enable-os-credential-btn"
+                @click="switchCredentialMode('windows_credential_manager')"
+              >
+                切回 Windows 系统凭据
+              </button>
+            </div>
+          </div>
+          <div v-if="credentialStoreStatus.warning" style="color: #b45309; margin-top: 4px; font-size: 0.9em;" data-testid="ai-credential-store-warning">
+            {{ credentialStoreStatus.warning }}
+          </div>
+        </div>
+
         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
           <label>
             Provider ID：
@@ -24,35 +74,110 @@
             <input v-model="providerForm.name" type="text" style="width: 100%" data-testid="ai-provider-name-input" />
           </label>
           <label>
+            协议类型：
+            <select v-model="providerForm.kind" style="width: 100%" data-testid="ai-provider-kind-select" @change="onProviderKindChange">
+              <option value="openai_compatible">openai_compatible (OpenAI Chat Completions)</option>
+              <option value="anthropic">anthropic (Anthropic Messages API)</option>
+              <option value="gemini">gemini (Google Gemini REST v1beta)</option>
+            </select>
+          </label>
+          <label>
             Endpoint URL：
-            <input v-model="providerForm.endpoint" type="text" style="width: 100%" data-testid="ai-provider-endpoint-input" placeholder="http://127.0.0.1:18499" />
+            <input v-model="providerForm.endpoint" type="text" style="width: 100%" data-testid="ai-provider-endpoint-input" :placeholder="selectedKindInfo?.defaultEndpointHint || 'http://127.0.0.1:18499'" />
           </label>
           <label>
-            默认模型名：
-            <input v-model="providerForm.defaultModel" type="text" style="width: 100%" data-testid="ai-provider-model-input" placeholder="mock-novel-v1" />
+            默认模型名（支持列出后选取或直接手填）：
+            <input v-model="providerForm.defaultModel" type="text" list="ai-discovered-models-datalist" style="width: 100%" data-testid="ai-provider-model-input" placeholder="mock-novel-v1" />
           </label>
           <label>
-            API Key（仅存本地会话内存，不写入 SQLite）：
+            API Key（写入系统凭据存储，绝不写入 SQLite/日志/项目包；留空则保留已存密钥）：
             <input v-model="providerForm.apiKey" type="password" style="width: 100%" data-testid="ai-provider-apikey-input" />
           </label>
           <label>
             超时秒数：
             <input v-model.number="providerForm.timeoutSeconds" type="number" step="0.5" style="width: 100%" data-testid="ai-provider-timeout-input" />
           </label>
+          <div style="font-size: 0.85em; color: #475569; align-self: end;" data-testid="ai-provider-protocol-hint">
+            <template v-if="selectedKindInfo">
+              <div><strong>协议：</strong>{{ selectedKindInfo.protocol }}</div>
+              <div><strong>认证：</strong><code>{{ selectedKindInfo.authHeader }}</code> · 模型列表：{{ selectedKindInfo.supportsListModels ? '支持' : '仅手填' }}</div>
+              <div>{{ selectedKindInfo.notes }}</div>
+            </template>
+          </div>
         </div>
+        <datalist id="ai-discovered-models-datalist">
+          <option v-for="m in allDiscoveredModels" :key="m" :value="m" />
+        </datalist>
+
         <div style="display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap;">
           <button type="button" :disabled="busy" data-testid="save-ai-provider-btn" @click="saveProvider">
             保存 Provider 并绑定 rule_candidate
           </button>
-          <button type="button" :disabled="busy" data-testid="validate-ai-provider-btn" @click="checkProvider">
+          <button type="button" :disabled="busy" data-testid="validate-ai-provider-btn" @click="checkProvider()">
             校验连接与模型列表
           </button>
         </div>
 
         <div v-if="providers.length > 0" style="margin-top: 8px;" data-testid="ai-providers-list">
-          <div v-for="p in providers" :key="p.providerId">
-            <code>{{ p.providerId }}</code> ({{ p.name }}) · {{ p.endpoint }} · 模型 <code>{{ p.defaultModel }}</code> ·
-            凭据状态：{{ p.hasCredential ? '已就绪（session_memory）' : '未提供' }}
+          <div
+            v-for="p in providers"
+            :key="p.providerId"
+            class="card"
+            style="margin-bottom: 6px; padding: 8px 10px;"
+            :data-testid="`ai-provider-row-${p.providerId}`"
+          >
+            <div style="display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; align-items: center;">
+              <div>
+                <code>{{ p.providerId }}</code> ({{ p.name }}) ·
+                协议 <code>{{ p.kind }}</code> ·
+                {{ p.endpoint }} ·
+                默认模型 <code>{{ p.defaultModel }}</code> ·
+                凭据引用 <code>{{ p.credentialRef }}</code> ·
+                存储：<code>{{ p.credentialMode }}</code> ·
+                凭据状态：<strong :data-testid="`provider-cred-status-${p.providerId}`">{{ credentialStatusLabel(p.credentialStatus) }}</strong>
+              </div>
+              <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                <button type="button" :disabled="busy" :data-testid="`validate-provider-btn-${p.providerId}`" @click="checkProvider(p.providerId)">
+                  校验/拉取模型
+                </button>
+                <button type="button" :disabled="busy" :data-testid="`delete-credential-btn-${p.providerId}`" @click="removeProviderCredential(p.providerId)">
+                  删除密钥
+                </button>
+                <button type="button" :disabled="busy" :data-testid="`delete-provider-btn-${p.providerId}`" @click="removeProvider(p.providerId)">
+                  删除 Provider
+                </button>
+              </div>
+            </div>
+            <div style="display: flex; gap: 6px; align-items: center; margin-top: 6px; flex-wrap: wrap;">
+              <input
+                v-model="rotateKeys[p.providerId]"
+                type="password"
+                :placeholder="p.hasCredential ? '输入新密钥以轮换 API Key' : '重新录入或补充 API Key'"
+                :data-testid="`rotate-credential-input-${p.providerId}`"
+                style="min-width: 240px;"
+              />
+              <button
+                type="button"
+                :disabled="busy || !(rotateKeys[p.providerId] || '').trim()"
+                :data-testid="`rotate-credential-btn-${p.providerId}`"
+                @click="rotateKey(p.providerId)"
+              >
+                {{ p.hasCredential ? '轮换密钥' : '重新录入密钥' }}
+              </button>
+              <span v-if="(discoveredModelsByProvider[p.providerId] ?? []).length > 0" :data-testid="`provider-models-${p.providerId}`" style="font-size: 0.88em;">
+                已发现模型：
+                <button
+                  v-for="m in discoveredModelsByProvider[p.providerId]"
+                  :key="m"
+                  type="button"
+                  :disabled="busy"
+                  style="margin-right: 4px;"
+                  @click="providerForm.defaultModel = m"
+                >
+                  {{ m }}
+                </button>
+              </span>
+            </div>
           </div>
         </div>
         <p v-if="providerMsg" data-testid="ai-provider-msg">{{ providerMsg }}</p>
@@ -73,13 +198,13 @@
               <select v-model="bindingForms[taskKey].providerId" :data-testid="`binding-provider-${taskKey}`" style="width: 100%">
                 <option value="">请选择 Provider</option>
                 <option v-for="p in providers" :key="p.providerId" :value="p.providerId">
-                  {{ p.providerId }} ({{ p.name }})
+                  {{ p.providerId }} ({{ p.kind }})
                 </option>
               </select>
             </label>
             <label>
-              模型名：
-              <input v-model="bindingForms[taskKey].model" type="text" :data-testid="`binding-model-${taskKey}`" style="width: 100%" />
+              模型名（可选或手填）：
+              <input v-model="bindingForms[taskKey].model" type="text" list="ai-discovered-models-datalist" :data-testid="`binding-model-${taskKey}`" style="width: 100%" />
             </label>
             <button
               type="button"
@@ -126,8 +251,12 @@
 
         <div v-if="payloadPreview" class="card" style="margin-top: 8px;" data-testid="ai-payload-preview-box">
           <div>
-            配置状态：<strong>{{ payloadPreview.configured ? '已就绪' : '未配置或未启用' }}</strong> ·
-            Provider：<code>{{ payloadPreview.providerId || '无' }}</code> ·
+            配置状态：<strong>{{ payloadPreview.configured ? '已就绪' : '未配置、未启用或缺少凭据' }}</strong>
+            <span v-if="payloadPreview.configIssueCode" style="color: #b91c1c;" data-testid="ai-payload-config-issue">
+              [{{ payloadPreview.configIssueCode }}]
+            </span> ·
+            Provider：<code>{{ payloadPreview.providerId || '无' }}</code>
+            <span v-if="payloadPreview.providerKind">(<code data-testid="ai-payload-provider-kind">{{ payloadPreview.providerKind }}</code>)</span> ·
             目标端点：<code data-testid="ai-payload-endpoint-text">{{ payloadPreview.providerEndpoint || '无' }}</code> ·
             模型：<code data-testid="ai-payload-model-text">{{ payloadPreview.model || '无' }}</code>
           </div>
@@ -231,6 +360,65 @@
             <li v-for="(u, i) in (cand.uncertainties ?? [])" :key="i">{{ u }}</li>
           </ul>
         </div>
+        <div v-if="(cand.diagnostics ?? []).length > 0" style="margin: 6px 0;" data-testid="candidate-diagnostics-list">
+          <strong>候选诊断 ({{ (cand.diagnostics ?? []).length }} 项)：</strong>
+          <ul>
+            <li v-for="(diag, didx) in (cand.diagnostics ?? [])" :key="didx">
+              [{{ diag.severity }}/{{ diag.category }}] <code>{{ diag.fieldPath }}</code> — {{ diag.code }}: {{ diag.message }}
+            </li>
+          </ul>
+        </div>
+        <div
+          v-if="cand.stagePreviews && Object.keys(cand.stagePreviews).length > 0"
+          style="margin: 8px 0;"
+          data-testid="candidate-stage-previews"
+        >
+          <strong>各阶段候选预览（实际执行器验证）：</strong>
+          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 8px; margin-top: 6px;">
+            <div
+              v-for="stKey in (['search', 'detail', 'toc', 'content'] as const)"
+              :key="stKey"
+              v-show="cand.stagePreviews?.[stKey]"
+              class="card"
+              style="margin-bottom: 0;"
+              :data-testid="`candidate-stage-preview-${stKey}`"
+            >
+              <template v-if="cand.stagePreviews?.[stKey]">
+                <div>
+                  <strong>{{ stKey }}</strong>:
+                  <strong :style="{ color: cand.stagePreviews[stKey]!.ok ? '#047857' : '#b91c1c' }">
+                    {{ cand.stagePreviews[stKey]!.ok ? '通过' : '失败' }}
+                  </strong>
+                  · 匹配 {{ cand.stagePreviews[stKey]!.matchCount }}
+                </div>
+                <div v-if="cand.stagePreviews[stKey]!.selectedSelector" style="font-size: 0.9em;">
+                  选择器：<code>{{ cand.stagePreviews[stKey]!.selectedSelector }}</code>
+                </div>
+                <div style="font-size: 0.9em; word-break: break-all;" :data-testid="`candidate-preview-first-hit-${stKey}`">
+                  首条命中：<code>{{ formatFirstHit(cand.stagePreviews[stKey]!.firstHit) }}</code>
+                </div>
+                <div v-if="(cand.stagePreviews[stKey]!.missingFields ?? []).length > 0" style="color: #b91c1c; font-size: 0.9em;">
+                  缺失关键字段：{{ cand.stagePreviews[stKey]!.missingFields!.join(', ') }}
+                </div>
+                <div v-if="(cand.stagePreviews[stKey]!.noiseSignals ?? []).length > 0" style="color: #b45309; font-size: 0.9em;">
+                  混入信号：{{ cand.stagePreviews[stKey]!.noiseSignals!.join(', ') }}
+                </div>
+                <div
+                  v-if="cand.stagePreviews[stKey]!.needsManualReview"
+                  style="color: #b45309; font-size: 0.9em; margin-top: 4px;"
+                  :data-testid="`candidate-manual-review-hint-${stKey}`"
+                >
+                  建议人工调整：{{ cand.stagePreviews[stKey]!.manualReviewReason || '请核对首条命中与选择器后应用。' }}
+                </div>
+                <ul v-if="(cand.stagePreviews[stKey]!.diagnostics ?? []).length > 0" style="margin: 4px 0 0 18px; padding: 0; font-size: 0.85em;">
+                  <li v-for="(sd, sidx) in (cand.stagePreviews[stKey]!.diagnostics ?? []).slice(0, 4)" :key="sidx">
+                    [{{ sd.severity }}] <code>{{ sd.fieldPath }}</code> — {{ sd.code }}: {{ sd.message }}
+                  </li>
+                </ul>
+              </template>
+            </div>
+          </div>
+        </div>
         <div v-if="(cand.diff ?? []).length > 0" data-testid="candidate-diff-box">
           <strong>字段差异 ({{ (cand.diff ?? []).length }} 项)：</strong>
           <ul style="max-height: 150px; overflow: auto;">
@@ -246,22 +434,31 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import {
   analyzeWebsite,
   ApiClientError,
   applyCandidate,
+  deleteAiProvider,
+  deleteProviderCredential,
   discardCandidate,
   generateAiCandidate,
+  getCredentialStoreStatus,
   listAiBindings,
+  listAiProviderKinds,
   listAiProviders,
   previewGeneratePayload,
+  rotateProviderCredential,
+  setCredentialStoreMode,
   startAiGenerateJob,
   upsertAiBinding,
   upsertAiProvider,
   validateAiProvider,
   type AiTaskName,
+  type CredentialStoreStatus,
   type PreviewGeneratePayloadResponse,
+  type ProviderKind,
+  type ProviderKindInfo,
   type ProviderSummaryResponse,
   type RuleCandidateResponse,
   type TaskBindingResponse,
@@ -281,13 +478,18 @@ const emit = defineEmits<{
 }>();
 
 const busy = ref(false);
+const heuristicStage = ref<'all' | 'search' | 'detail' | 'toc' | 'content'>('all');
 const panelError = ref('');
 const panelNotice = ref('');
 const candidateStaleError = ref('');
 const previewInvalidatedMsg = ref('');
 const providerMsg = ref('');
+const credentialStoreStatus = ref<CredentialStoreStatus | null>(null);
+const providerKinds = ref<ProviderKindInfo[]>([]);
 const providers = ref<ProviderSummaryResponse[]>([]);
 const bindings = ref<TaskBindingResponse[]>([]);
+const rotateKeys = ref<Record<string, string>>({});
+const discoveredModelsByProvider = ref<Record<string, string[]>>({});
 const taskKeys: AiTaskName[] = ['rule_candidate', 'rule_review', 'rule_repair'];
 const bindingForms = ref<Record<AiTaskName, { providerId: string; model: string }>>({
   rule_candidate: { providerId: '', model: 'mock-novel-v1' },
@@ -303,14 +505,56 @@ onBeforeUnmount(() => {
   unmounted = true;
 });
 
-const providerForm = ref({
+const providerForm = ref<{
+  providerId: string;
+  name: string;
+  kind: ProviderKind;
+  endpoint: string;
+  defaultModel: string;
+  apiKey: string;
+  timeoutSeconds: number;
+}>({
   providerId: 'openai-manual',
   name: 'OpenAI Compatible Provider',
+  kind: 'openai_compatible',
   endpoint: '',
   defaultModel: 'mock-novel-v1',
   apiKey: '',
   timeoutSeconds: 10,
 });
+
+const selectedKindInfo = computed(() =>
+  providerKinds.value.find((k) => k.kind === providerForm.value.kind) ?? null,
+);
+
+const allDiscoveredModels = computed(() => {
+  const seen = new Set<string>();
+  for (const models of Object.values(discoveredModelsByProvider.value)) {
+    for (const m of models) {
+      if (m) seen.add(m);
+    }
+  }
+  return Array.from(seen);
+});
+
+function credentialStatusLabel(status: ProviderSummaryResponse['credentialStatus']): string {
+  if (status === 'configured') return '已配置（configured）';
+  if (status === 'store_unavailable') return '凭据后端不可用（store_unavailable）';
+  return '缺失或已删除（missing）';
+}
+
+function onProviderKindChange() {
+  if (providerForm.value.kind === 'anthropic' && providerForm.value.name === 'OpenAI Compatible Provider') {
+    providerForm.value.name = 'Anthropic Messages Provider';
+  } else if (providerForm.value.kind === 'gemini' && providerForm.value.name === 'OpenAI Compatible Provider') {
+    providerForm.value.name = 'Google Gemini Provider';
+  } else if (
+    providerForm.value.kind === 'openai_compatible' &&
+    (providerForm.value.name === 'Anthropic Messages Provider' || providerForm.value.name === 'Google Gemini Provider')
+  ) {
+    providerForm.value.name = 'OpenAI Compatible Provider';
+  }
+}
 
 function invalidatePreview(reason: string) {
   if (payloadPreview.value !== null) {
@@ -336,10 +580,23 @@ function taskLabel(t: AiTaskName): string {
   return '规则修复';
 }
 
+function formatFirstHit(hit: unknown): string {
+  if (hit === null || hit === undefined) return '（无命中）';
+  if (typeof hit !== 'object') return String(hit);
+  return JSON.stringify(hit);
+}
+
 async function refreshProviders() {
   try {
-    const [res, bList] = await Promise.all([listAiProviders(), listAiBindings()]);
+    const [credSt, kinds, res, bList] = await Promise.all([
+      getCredentialStoreStatus(),
+      listAiProviderKinds(),
+      listAiProviders(),
+      listAiBindings(),
+    ]);
     if (unmounted) return;
+    credentialStoreStatus.value = credSt;
+    providerKinds.value = kinds;
     providers.value = res;
     bindings.value = bList;
     for (const b of bList) {
@@ -354,6 +611,82 @@ async function refreshProviders() {
     }
   } catch {
     // ignore before session ready
+  }
+}
+
+async function switchCredentialMode(mode: 'windows_credential_manager' | 'session_memory') {
+  busy.value = true;
+  providerMsg.value = '';
+  try {
+    const st = await setCredentialStoreMode({ mode });
+    if (unmounted) return;
+    credentialStoreStatus.value = st;
+    invalidatePreview('凭据存储模式已切换，请重新预览后再发送。');
+    emit('ai-config-changed');
+    providerMsg.value = `凭据存储模式已切换为 ${st.mode}。`;
+    await refreshProviders();
+  } catch (err) {
+    if (unmounted) return;
+    providerMsg.value = err instanceof ApiClientError ? `${err.code}: ${err.message}` : String(err);
+  } finally {
+    if (!unmounted) busy.value = false;
+  }
+}
+
+async function rotateKey(providerId: string) {
+  const newKey = (rotateKeys.value[providerId] || '').trim();
+  if (!newKey) return;
+  busy.value = true;
+  providerMsg.value = '';
+  try {
+    const updated = await rotateProviderCredential(providerId, { apiKey: newKey });
+    if (unmounted) return;
+    rotateKeys.value[providerId] = '';
+    invalidatePreview('Provider 凭据已更新，请重新预览后再发送。');
+    emit('ai-config-changed');
+    providerMsg.value = `已更新 Provider '${updated.providerId}' 的凭据（${updated.credentialMode} / ${updated.credentialStatus}）。`;
+    await refreshProviders();
+  } catch (err) {
+    if (unmounted) return;
+    providerMsg.value = err instanceof ApiClientError ? `${err.code}: ${err.message}` : String(err);
+  } finally {
+    if (!unmounted) busy.value = false;
+  }
+}
+
+async function removeProviderCredential(providerId: string) {
+  busy.value = true;
+  providerMsg.value = '';
+  try {
+    const updated = await deleteProviderCredential(providerId);
+    if (unmounted) return;
+    invalidatePreview('Provider 凭据已删除，请重新录入后再预览并发送。');
+    emit('ai-config-changed');
+    providerMsg.value = `已从凭据存储删除 '${updated.providerId}' 的密钥，当前不可调用（${updated.credentialStatus}）。`;
+    await refreshProviders();
+  } catch (err) {
+    if (unmounted) return;
+    providerMsg.value = err instanceof ApiClientError ? `${err.code}: ${err.message}` : String(err);
+  } finally {
+    if (!unmounted) busy.value = false;
+  }
+}
+
+async function removeProvider(providerId: string) {
+  busy.value = true;
+  providerMsg.value = '';
+  try {
+    await deleteAiProvider(providerId);
+    if (unmounted) return;
+    invalidatePreview('Provider 已删除，请重新配置或预览。');
+    emit('ai-config-changed');
+    providerMsg.value = `已删除 Provider '${providerId}' 及其绑定密钥。`;
+    await refreshProviders();
+  } catch (err) {
+    if (unmounted) return;
+    providerMsg.value = err instanceof ApiClientError ? `${err.code}: ${err.message}` : String(err);
+  } finally {
+    if (!unmounted) busy.value = false;
   }
 }
 
@@ -388,7 +721,7 @@ async function runHeuristic() {
   panelNotice.value = '';
   candidateStaleError.value = '';
   try {
-    const cand = await analyzeWebsite(props.websiteId, { stage: 'all' });
+    const cand = await analyzeWebsite(props.websiteId, { stage: heuristicStage.value });
     if (unmounted || props.projectId !== reqProjectId) return;
     await props.onReload();
     if (unmounted || props.projectId !== reqProjectId) return;
@@ -408,7 +741,7 @@ async function saveProvider() {
     const saved = await upsertAiProvider({
       providerId: providerForm.value.providerId.trim(),
       name: providerForm.value.name.trim(),
-      kind: 'openai_compatible',
+      kind: providerForm.value.kind,
       endpoint: providerForm.value.endpoint.trim(),
       defaultModel: providerForm.value.defaultModel.trim(),
       apiKey: providerForm.value.apiKey || undefined,
@@ -416,6 +749,7 @@ async function saveProvider() {
       enabled: true,
     });
     if (unmounted) return;
+    providerForm.value.apiKey = '';
     await upsertAiBinding('rule_candidate', {
       providerId: saved.providerId,
       model: saved.defaultModel,
@@ -423,7 +757,7 @@ async function saveProvider() {
     if (unmounted) return;
     invalidatePreview('Provider 配置或绑定模型已更新，请重新预览后再发送。');
     emit('ai-config-changed');
-    providerMsg.value = `已保存 Provider '${saved.providerId}' 并绑定至 rule_candidate (${saved.defaultModel})。`;
+    providerMsg.value = `已保存 ${saved.kind} Provider '${saved.providerId}'（${saved.credentialMode}）并绑定至 rule_candidate (${saved.defaultModel})。`;
     await refreshProviders();
   } catch (err) {
     if (unmounted) return;
@@ -433,15 +767,21 @@ async function saveProvider() {
   }
 }
 
-async function checkProvider() {
+async function checkProvider(targetProviderId?: string) {
+  const pid = (targetProviderId || providerForm.value.providerId).trim();
+  if (!pid) return;
   busy.value = true;
   providerMsg.value = '';
   try {
-    const res = await validateAiProvider(providerForm.value.providerId.trim());
+    const res = await validateAiProvider(pid);
     if (unmounted) return;
-    providerMsg.value = res.ok
-      ? `连接成功，可用模型：${(res.availableModels ?? []).join(', ') || '（无返回列表）'}`
-      : `连接失败 [${res.errorCode}]: ${res.message}`;
+    if (res.ok) {
+      discoveredModelsByProvider.value[pid] = res.availableModels ?? [];
+      providerMsg.value = `连接成功 (${res.providerKind || ''})，可用模型：${(res.availableModels ?? []).join(', ') || '（未返回列表，请手填模型名）'}`;
+    } else {
+      const hint = res.listModelsSupported === false ? '（该端点不支持列出模型，可保留手填模型名直接调用）' : '';
+      providerMsg.value = `连接失败 [${res.errorCode}]: ${res.message}${hint}`;
+    }
   } catch (err) {
     if (unmounted) return;
     providerMsg.value = err instanceof ApiClientError ? `${err.code}: ${err.message}` : String(err);

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import os
 from pathlib import Path
 from typing import Literal
 
@@ -28,6 +29,10 @@ class EngineConfig(BaseModel):
     default_fetch_timeout_seconds: float = Field(default=10.0, gt=0.0, le=60.0)
     max_fetch_redirects: int = Field(default=5, ge=0, le=10)
     browser_channel: str = "chrome"
+    credential_backend: Literal["auto", "windows_credential_manager", "session_memory"] = "auto"
+    credential_namespace: str | None = None
+    snapshot_cleanup_enabled: bool = False
+    snapshot_cleanup_interval_seconds: float = Field(default=3600.0, gt=0.0, le=2592000.0)
 
     @field_validator("host")
     @classmethod
@@ -78,6 +83,9 @@ def ensure_data_layout(data_dir: Path) -> dict[str, Path]:
         "db": root / "db",
         "exports": root / "exports",
     }
-    for path in subdirs.values():
+    for key, path in subdirs.items():
+        if key == "profiles" and os.path.lexists(path):
+            # Never follow or normalize an existing profiles symlink/junction during startup layout.
+            continue
         path.mkdir(parents=True, exist_ok=True)
     return subdirs

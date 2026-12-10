@@ -4,19 +4,30 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import inspect
 import json
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from adapters.base import AdapterCapabilities, AdapterCheckResult, AdapterExportError, AdapterRegistry, build_default_registry
+from adapters.code_novel_reader import CodeNovelReaderAdapter
+from adapters.legado3 import Legado3Adapter
 from core.css_subset import parse_http_url_origin
-from core.runner import ChainAssertions, StageName
+from core.runner import (
+    ChainAssertions,
+    ContentPaginationReport,
+    ContentVerificationScope,
+    PageSample,
+    StageName,
+    normalize_observed_redirects,
+)
 from core.source_spec import Diagnostic, SourceSpec, canonical_spec_sha256, validate_source
 
 from .auth import Principal
@@ -29,11 +40,13 @@ from .db.models import (
     CloudProject,
     CloudProjectCommunityOrigin,
     CloudRuleSet,
+    CloudRuleSetContentPage,
     CloudRuleSetProvenance,
     CloudRuleSetSample,
     CloudSourceModel,
     CloudTestResult,
     CloudTestRun,
+    CloudTestRunPagination,
     CloudWebsite,
 )
 from .importer import CloudImporter
@@ -67,8 +80,14 @@ from .schemas import (
     StartChainTestJobRequest,
     UpdateCloudProjectRequest,
 )
-from .storage import PrivateObjectStorage
-from .sync_package import EXCLUDED_LOCAL_ONLY_CATEGORIES, canonical_sha256
+from .storage import ObjectStorageBackend, cleanup_uncommitted_keys, retry_pending_storage_cleanups
+from .sync_package import (
+    EXCLUDED_LOCAL_ONLY_CATEGORIES,
+    build_page_sample_from_bytes,
+    canonical_sha256,
+    decode_snapshot_bytes,
+    resolve_version_export_bindings,
+)
 
 REQUIRED_STAGES: tuple[StageName, ...] = ("search", "detail", "toc", "content")
 
@@ -121,19 +140,43 @@ def _default_draft_spec(name: str, base_url: str) -> dict[str, Any]:
     }
 
 
+def _parse_cloud_observed_redirects(raw_json: str | None) -> list[dict[str, Any]] | None:
+    if raw_json is None:
+        return None
+    return normalize_observed_redirects(json.loads(raw_json))
+
+
 def _compute_samples_fingerprint(stage_snapshots: dict[str, dict[str, Any]]) -> str:
-    normalized = {
-        stage: {
+    normalized: dict[str, Any] = {}
+    for stage, info in sorted(stage_snapshots.items()):
+        entry: dict[str, Any] = {
             "snapshotId": info.get("snapshotId", ""),
             "pageUrl": info.get("pageUrl", ""),
             "sha256": info.get("sha256", ""),
         }
-        for stage, info in sorted(stage_snapshots.items())
-    }
+        if info.get("requestedUrl"):
+            entry["requestedUrl"] = info["requestedUrl"]
+        if info.get("requestMethod") is not None:
+            entry["requestMethod"] = info["requestMethod"]
+        if info.get("requestBodySha256") is not None:
+            entry["requestBodySha256"] = info["requestBodySha256"]
+        if info.get("observedRedirects") is not None:
+            entry["observedRedirects"] = info["observedRedirects"]
+        if info.get("sampleFormat") in ("html", "json"):
+            entry["sampleFormat"] = info["sampleFormat"]
+        normalized[stage] = entry
     return canonical_sha256(normalized)
 
 
-def _snapshot_to_dto(sn: CloudPageSnapshot) -> CloudSnapshotSummary:
+def _snapshot_to_dto(
+    sn: CloudPageSnapshot,
+    *,
+    requested_url: str | None = None,
+) -> CloudSnapshotSummary:
+    effective_req_url = requested_url if requested_url is not None else sn.requested_url
+    obs_redirects = _parse_cloud_observed_redirects(sn.observed_redirects_json)
+    req_method = sn.request_method if sn.request_method in ("GET", "POST") else None
+    sample_fmt = sn.sample_format if sn.sample_format in ("html", "json") else None
     return CloudSnapshotSummary(
         snapshotId=sn.id,
         ownerId=sn.owner_id,
@@ -145,20 +188,81 @@ def _snapshot_to_dto(sn: CloudPageSnapshot) -> CloudSnapshotSummary:
         sha256=sn.sha256,
         byteSize=sn.byte_size,
         encoding=sn.encoding,
+        sampleFormat=sample_fmt,  # type: ignore[arg-type]
         pageUrl=sn.page_url,
+        requestedUrl=effective_req_url,
+        requestMethod=req_method,  # type: ignore[arg-type]
+        requestBodySha256=sn.request_body_sha256,
+        observedRedirects=obs_redirects,
         inputKind=sn.input_kind,
         capturedAt=_iso(sn.captured_at) or "",
     )
 
 
+def _call_cloud_adapter_check(
+    adapter: Any,
+    spec: SourceSpec,
+    target_version: str,
+    *,
+    content_samples: list[PageSample] | None = None,
+    toc_sample: PageSample | None = None,
+    search_sample: PageSample | None = None,
+    search_observed_redirects: list[dict[str, Any]] | None = None,
+) -> AdapterCheckResult:
+    if isinstance(adapter, Legado3Adapter):
+        return adapter.check(
+            spec,
+            target_version,
+            content_samples=content_samples,
+            toc_sample=toc_sample,
+        )
+    if isinstance(adapter, CodeNovelReaderAdapter):
+        params = inspect.signature(adapter.check).parameters
+        kwargs: dict[str, Any] = {}
+        if "search_sample" in params and search_sample is not None:
+            kwargs["search_sample"] = search_sample
+        if "search_observed_redirects" in params and search_observed_redirects is not None:
+            kwargs["search_observed_redirects"] = search_observed_redirects
+        return adapter.check(spec, target_version, **kwargs)
+    return adapter.check(spec, target_version)
+
+
+def _call_cloud_adapter_export(
+    adapter: Any,
+    spec: SourceSpec,
+    target_version: str,
+    *,
+    content_samples: list[PageSample] | None = None,
+    toc_sample: PageSample | None = None,
+    search_sample: PageSample | None = None,
+    search_observed_redirects: list[dict[str, Any]] | None = None,
+) -> Any:
+    if isinstance(adapter, Legado3Adapter):
+        return adapter.export(
+            spec,
+            target_version,
+            content_samples=content_samples,
+            toc_sample=toc_sample,
+        )
+    if isinstance(adapter, CodeNovelReaderAdapter):
+        params = inspect.signature(adapter.export).parameters
+        kwargs: dict[str, Any] = {}
+        if "search_sample" in params and search_sample is not None:
+            kwargs["search_sample"] = search_sample
+        if "search_observed_redirects" in params and search_observed_redirects is not None:
+            kwargs["search_observed_redirects"] = search_observed_redirects
+        return adapter.export(spec, target_version, **kwargs)
+    return adapter.export(spec, target_version)
+
+
 class CloudService:
-    """Multi-tenant Cloud domain service backed by PostgreSQL and PrivateObjectStorage."""
+    """Multi-tenant Cloud domain service backed by PostgreSQL and private object storage."""
 
     def __init__(
         self,
         *,
         session_factory: sessionmaker[Session],
-        storage: PrivateObjectStorage,
+        storage: ObjectStorageBackend,
         config: CloudConfig,
         adapter_registry: AdapterRegistry | None = None,
     ) -> None:
@@ -166,29 +270,183 @@ class CloudService:
         self._storage = storage
         self._config = config
         self._adapters = adapter_registry or build_default_registry()
+        self._fallback_cleanup_keys: set[str] = set()
         self._importer = CloudImporter(
             session_factory=session_factory,
             storage=storage,
             signing_secret=config.signing_secret,
             max_snapshot_bytes=config.max_snapshot_bytes,
+            fallback_cleanup_keys=self._fallback_cleanup_keys,
         )
 
     @property
-    def storage(self) -> PrivateObjectStorage:
+    def storage(self) -> ObjectStorageBackend:
         return self._storage
 
     @property
     def importer(self) -> CloudImporter:
         return self._importer
 
+    def retry_pending_storage_cleanups(self, *, limit: int = 100) -> dict[str, int]:
+        return retry_pending_storage_cleanups(
+            self._storage,
+            self._session_factory,
+            fallback_queue=self._fallback_cleanup_keys,
+            limit=limit,
+        )
+
     def list_adapters(self) -> list[AdapterCapabilities]:
         return self._adapters.list_capabilities()
 
-    def check_adapter(self, adapter_id: str, spec_dict: dict[str, Any], target_version: str) -> AdapterCheckResult:
+    def _load_version_legado_samples(
+        self,
+        session: Session,
+        *,
+        owner_id: str,
+        project_id: str,
+        rs: CloudRuleSet,
+        spec: SourceSpec,
+    ) -> tuple[list[PageSample] | None, PageSample | None]:
+        if spec.content.pagination is None:
+            return None, None
+        c_list: list[PageSample] = []
+        toc_sample: PageSample | None = None
+        stage_links = session.execute(
+            select(CloudRuleSetSample, CloudPageSnapshot)
+            .join(CloudPageSnapshot, CloudRuleSetSample.snapshot_id == CloudPageSnapshot.id)
+            .where(CloudRuleSetSample.rule_set_id == rs.id, CloudRuleSetSample.stage.in_(["content", "toc"]))
+        ).all()
+        for ln, sn in stage_links:
+            raw_bytes = self._storage.get_bytes(
+                sn.storage_key,
+                expected_owner_id=owner_id,
+                expected_project_id=project_id,
+                expected_sha256=sn.sha256,
+                expected_byte_size=sn.byte_size,
+            )
+            ps = build_page_sample_from_bytes(
+                raw=raw_bytes,
+                page_url=sn.page_url,
+                requested_url=sn.requested_url,
+                stage=ln.stage,  # type: ignore[arg-type]
+                input_kind=sn.input_kind,
+                encoding=sn.encoding,
+                sample_format=sn.sample_format if sn.sample_format in ("html", "json") else None,  # type: ignore[arg-type]
+                expected_sha256=sn.sha256,
+                expected_byte_size=sn.byte_size,
+                captured_at=sn.captured_at,
+            )
+            if ln.stage == "content":
+                c_list.append(ps)
+            elif ln.stage == "toc":
+                toc_sample = ps
+        cp_links = session.execute(
+            select(CloudRuleSetContentPage, CloudPageSnapshot)
+            .join(CloudPageSnapshot, CloudRuleSetContentPage.snapshot_id == CloudPageSnapshot.id)
+            .where(CloudRuleSetContentPage.rule_set_id == rs.id)
+            .order_by(CloudRuleSetContentPage.page_index.asc())
+        ).all()
+        for cp_row, cp_sn in cp_links:
+            raw_cp = self._storage.get_bytes(
+                cp_sn.storage_key,
+                expected_owner_id=owner_id,
+                expected_project_id=project_id,
+                expected_sha256=cp_sn.sha256,
+                expected_byte_size=cp_sn.byte_size,
+            )
+            c_list.append(
+                build_page_sample_from_bytes(
+                    raw=raw_cp,
+                    page_url=cp_sn.page_url,
+                    requested_url=cp_row.requested_url or cp_sn.requested_url,
+                    stage="content",
+                    input_kind=cp_sn.input_kind,
+                    encoding=cp_sn.encoding,
+                    sample_format=cp_sn.sample_format if cp_sn.sample_format in ("html", "json") else None,  # type: ignore[arg-type]
+                    expected_sha256=cp_sn.sha256,
+                    expected_byte_size=cp_sn.byte_size,
+                    captured_at=cp_sn.captured_at,
+                )
+            )
+        return (c_list or None), toc_sample
+
+    def _load_version_cnr_search_observed_redirects(
+        self,
+        session: Session,
+        *,
+        rs: CloudRuleSet,
+    ) -> list[dict[str, Any]] | None:
+        """Load persisted search redirect evidence directly from PostgreSQL without reading object storage HTML."""
+        row = session.execute(
+            select(CloudPageSnapshot.observed_redirects_json)
+            .join(CloudRuleSetSample, CloudRuleSetSample.snapshot_id == CloudPageSnapshot.id)
+            .where(CloudRuleSetSample.rule_set_id == rs.id, CloudRuleSetSample.stage == "search")
+        ).first()
+        if row is None:
+            return None
+        return _parse_cloud_observed_redirects(row[0])
+
+    def check_adapter(
+        self,
+        adapter_id: str,
+        spec_dict: dict[str, Any] | None,
+        target_version: str,
+        *,
+        owner_id: str | None = None,
+        rule_set_id: str | None = None,
+    ) -> AdapterCheckResult:
         adapter = self._adapters.get(adapter_id)
         if adapter is None:
             raise CloudAppError(404, "ADAPTER_NOT_FOUND", f"Unknown adapter '{adapter_id}'.", field_path="adapterId")
-        val = validate_source(spec_dict)
+
+        bound_content_samples: list[PageSample] | None = None
+        bound_toc_sample: PageSample | None = None
+        bound_search_redirects: list[dict[str, Any]] | None = None
+        effective_spec = spec_dict
+
+        if rule_set_id is not None:
+            if owner_id is None:
+                raise CloudAppError(401, "UNAUTHORIZED", "Authentication is required to check a formal rule version.")
+            with self._session_factory() as session:
+                rs = session.get(CloudRuleSet, rule_set_id)
+                if rs is None:
+                    raise CloudAppError(404, "RULE_VERSION_NOT_FOUND", f"Rule version '{rule_set_id}' was not found.", field_path="ruleSetId")
+                src = self._assert_owner(session.get(CloudSourceModel, rs.source_id), owner_id, "Source", rs.source_id)
+                effective_spec = json.loads(rs.spec_json)
+                val = validate_source(effective_spec)
+                if not val.valid or val.spec is None:
+                    return AdapterCheckResult(
+                        ok=False,
+                        adapterId=adapter_id,
+                        targetVersion=target_version,
+                        diagnostics=val.diagnostics,
+                    )
+                if isinstance(adapter, Legado3Adapter):
+                    bound_content_samples, bound_toc_sample = self._load_version_legado_samples(
+                        session,
+                        owner_id=owner_id,
+                        project_id=src.project_id,
+                        rs=rs,
+                        spec=val.spec,
+                    )
+                elif isinstance(adapter, CodeNovelReaderAdapter):
+                    bound_search_redirects = self._load_version_cnr_search_observed_redirects(
+                        session,
+                        rs=rs,
+                    )
+                return _call_cloud_adapter_check(
+                    adapter,
+                    val.spec,
+                    target_version,
+                    content_samples=bound_content_samples,
+                    toc_sample=bound_toc_sample,
+                    search_observed_redirects=bound_search_redirects,
+                )
+
+        if effective_spec is None:
+            raise CloudAppError(422, "MISSING_SPEC_OR_VERSION", "Provide 'spec' or 'ruleSetId'.", field_path="spec")
+
+        val = validate_source(effective_spec)
         if not val.valid or val.spec is None:
             return AdapterCheckResult(
                 ok=False,
@@ -213,9 +471,11 @@ class CloudService:
         return row
 
     def _get_owned_project_bundle(
-        self, session: Session, owner_id: str, project_id: str
+        self, session: Session, owner_id: str, project_id: str, *, for_update: bool = False,
     ) -> tuple[CloudProject, CloudWebsite, CloudSourceModel]:
-        proj = self._assert_owner(session.get(CloudProject, project_id), owner_id, "Project", project_id)
+        proj = self._assert_owner(
+            session.get(CloudProject, project_id, with_for_update=for_update), owner_id, "Project", project_id,
+        )
         web = session.execute(select(CloudWebsite).where(CloudWebsite.project_id == proj.id)).scalar_one_or_none()
         src = session.execute(select(CloudSourceModel).where(CloudSourceModel.project_id == proj.id)).scalar_one_or_none()
         if web is None or src is None:
@@ -349,7 +609,7 @@ class CloudService:
         clean_base = _validate_base_url(req.baseUrl) if req.baseUrl is not None else None
         now = _utc_now()
         with self._session_factory() as session:
-            proj, web, src = self._get_owned_project_bundle(session, owner_id, project_id)
+            proj, web, src = self._get_owned_project_bundle(session, owner_id, project_id, for_update=True)
             new_name = req.name.strip() if req.name is not None else proj.name
             res = session.execute(
                 update(CloudProject)
@@ -380,22 +640,95 @@ class CloudService:
 
     # ---- Snapshots ----
 
+    @staticmethod
+    def _allowed_snapshot_origins(web: CloudWebsite, src: CloudSourceModel | None, stage: StageName) -> set[str]:
+        origins: set[str] = {web.base_url}
+        if stage == "search" and src is not None and src.draft_spec_json:
+            try:
+                draft = json.loads(src.draft_spec_json)
+            except Exception:
+                draft = None
+            if isinstance(draft, dict):
+                val = validate_source(draft)
+                if val.valid and val.spec is not None:
+                    origins.update(val.spec.search_allowed_origins())
+                else:
+                    search_cfg = draft.get("search")
+                    if isinstance(search_cfg, dict) and isinstance(search_cfg.get("allowedOrigin"), str):
+                        raw_allowed = search_cfg["allowedOrigin"].strip()
+                        decl_origin, d_err, _d_msg = parse_http_url_origin(raw_allowed)
+                        parsed_decl = urlparse(raw_allowed)
+                        if (
+                            d_err is None
+                            and decl_origin is not None
+                            and parsed_decl.scheme.lower() == "https"
+                            and not parsed_decl.query
+                            and not parsed_decl.fragment
+                            and parsed_decl.path in ("", "/")
+                        ):
+                            origins.add(decl_origin)
+        return origins
+
     def create_snapshot(self, owner_id: str, website_id: str, req: CreateCloudSnapshotRequest) -> CloudSnapshotSummary:
-        origin, url_err, url_msg = parse_http_url_origin(req.pageUrl.strip())
+        clean_page_url = req.pageUrl.strip()
+        origin, url_err, url_msg = parse_http_url_origin(clean_page_url)
         if url_err is not None or origin is None:
             raise CloudAppError(422, url_err or "INVALID_URL", url_msg or "Invalid pageUrl.", field_path="pageUrl")
 
+        clean_req_url = req.requestedUrl.strip() if req.requestedUrl and req.requestedUrl.strip() else None
+        if clean_req_url == clean_page_url:
+            clean_req_url = None
+
         with self._session_factory() as session:
             web = self._get_owned_website(session, owner_id, website_id)
-            if origin != web.base_url:
+            src = session.execute(select(CloudSourceModel).where(CloudSourceModel.website_id == web.id)).scalar_one_or_none()
+            allowed_origins = self._allowed_snapshot_origins(web, src, req.stage)
+            if origin not in allowed_origins:
                 raise CloudAppError(
                     422,
                     "CROSS_ORIGIN_SAMPLE",
-                    f"Snapshot pageUrl origin '{origin}' does not match website baseUrl '{web.base_url}'.",
+                    f"Snapshot pageUrl origin '{origin}' is not allowed for stage '{req.stage}' (allowed: {', '.join(sorted(allowed_origins))}).",
                     field_path="pageUrl",
                 )
+            if clean_req_url is not None:
+                req_origin, r_err, r_msg = parse_http_url_origin(clean_req_url)
+                if r_err is not None or req_origin is None:
+                    raise CloudAppError(
+                        422, r_err or "INVALID_URL", r_msg or "Invalid requestedUrl.", field_path="requestedUrl"
+                    )
+                if req_origin not in allowed_origins:
+                    raise CloudAppError(
+                        422,
+                        "CROSS_ORIGIN_SAMPLE",
+                        f"Snapshot requestedUrl origin '{req_origin}' is not allowed for stage '{req.stage}'.",
+                        field_path="requestedUrl",
+                    )
+            try:
+                norm_redirects = (
+                    normalize_observed_redirects(req.observedRedirects)
+                    if req.observedRedirects is not None
+                    else None
+                )
+            except ValueError as exc:
+                raise CloudAppError(
+                    422,
+                    "INVALID_OBSERVED_REDIRECTS",
+                    str(exc),
+                    field_path="observedRedirects",
+                ) from exc
+            norm_body_sha = (
+                req.requestBodySha256.strip().lower()
+                if req.requestBodySha256 and req.requestBodySha256.strip()
+                else None
+            )
+            observed_redirects_json = (
+                json.dumps(norm_redirects, ensure_ascii=False)
+                if norm_redirects is not None
+                else None
+            )
             snap_id = str(uuid.uuid4())
-            raw_bytes = req.html.encode(req.encoding or "utf-8")
+            # Always persist canonical UTF-8 bytes so object storage sha256/byteSize match PageSample invariants.
+            raw_bytes = req.html.encode("utf-8")
             stored = self._storage.put_bytes(
                 owner_id=owner_id,
                 project_id=web.project_id,
@@ -407,27 +740,39 @@ class CloudService:
                 max_bytes=self._config.max_snapshot_bytes,
             )
             now = _utc_now()
-            snap = CloudPageSnapshot(
-                id=snap_id,
-                owner_id=owner_id,
-                project_id=web.project_id,
-                website_id=web.id,
-                stage=req.stage,
-                status="captured",
-                storage_key=stored.storage_key,
-                sha256=stored.sha256,
-                byte_size=stored.byte_size,
-                encoding=req.encoding or "utf-8",
-                page_url=req.pageUrl.strip(),
-                input_kind=req.inputKind,
-                captured_at=now,
-            )
-            session.add(snap)
             try:
+                snap = CloudPageSnapshot(
+                    id=snap_id,
+                    owner_id=owner_id,
+                    project_id=web.project_id,
+                    website_id=web.id,
+                    stage=req.stage,
+                    status="captured",
+                    storage_key=stored.storage_key,
+                    sha256=stored.sha256,
+                    byte_size=stored.byte_size,
+                    encoding="utf-8",
+                    sample_format=req.sampleFormat,
+                    page_url=clean_page_url,
+                    requested_url=clean_req_url,
+                    request_method=req.requestMethod,
+                    request_body_sha256=norm_body_sha,
+                    observed_redirects_json=observed_redirects_json,
+                    input_kind=req.inputKind,
+                    captured_at=now,
+                )
+                session.add(snap)
                 session.commit()
             except Exception:
-                session.rollback()
-                self._storage.delete_key(stored.storage_key)
+                try:
+                    session.rollback()
+                finally:
+                    cleanup_uncommitted_keys(
+                        self._storage,
+                        self._session_factory,
+                        [stored.storage_key],
+                        fallback_queue=self._fallback_cleanup_keys,
+                    )
                 raise
             return _snapshot_to_dto(snap)
 
@@ -443,7 +788,7 @@ class CloudService:
             )
             return CloudSnapshotContentResponse(
                 snapshot=_snapshot_to_dto(snap),
-                html=raw.decode(snap.encoding or "utf-8"),
+                html=decode_snapshot_bytes(raw, snap.encoding),
             )
 
     # ---- Immutable Rule Versions ----
@@ -472,6 +817,10 @@ class CloudService:
         now = _utc_now()
         with self._session_factory() as session:
             src = self._get_owned_source(session, owner_id, source_id)
+            project = self._assert_owner(
+                session.get(CloudProject, src.project_id, with_for_update=True), owner_id, "Project", src.project_id,
+            )
+            session.refresh(src)
             bound_snaps: dict[StageName, CloudPageSnapshot] = {}
             for st in REQUIRED_STAGES:
                 snap_id = req.stageSnapshotIds[st]
@@ -528,6 +877,8 @@ class CloudService:
             src.current_version_id = rs_id
             src.draft_spec_json = rs.spec_json
             src.draft_updated_at = now
+            project.revision += 1
+            project.updated_at = now
             session.commit()
             versions = self._load_versions_in_session(session, src.id, only_rule_set_id=rs_id)
             return versions[0]
@@ -786,12 +1137,38 @@ class CloudService:
                     field_path="ruleSetId",
                 )
             spec = SourceSpec.model_validate(json.loads(rs.spec_json))
+            bound_content_samples, bound_toc_sample = self._load_version_legado_samples(
+                session,
+                owner_id=owner_id,
+                project_id=src.project_id,
+                rs=rs,
+                spec=spec,
+            )
+            bound_search_redirects = (
+                self._load_version_cnr_search_observed_redirects(
+                    session,
+                    rs=rs,
+                )
+                if isinstance(adapter, CodeNovelReaderAdapter)
+                else None
+            )
+
             try:
-                artifact = adapter.export(spec, req.targetVersion)
+                artifact = _call_cloud_adapter_export(
+                    adapter,
+                    spec,
+                    req.targetVersion,
+                    content_samples=bound_content_samples,
+                    toc_sample=bound_toc_sample,
+                    search_observed_redirects=bound_search_redirects,
+                )
             except AdapterExportError as exc:
-                msg = exc.check_result.diagnostics[0].message if exc.check_result.diagnostics else str(exc)
-                code = exc.check_result.diagnostics[0].code if exc.check_result.diagnostics else "ADAPTER_INCOMPATIBLE"
-                raise CloudAppError(422, code, msg) from exc
+                errors = [d for d in exc.check_result.diagnostics if d.severity == "error"]
+                first = errors[0] if errors else (exc.check_result.diagnostics[0] if exc.check_result.diagnostics else None)
+                msg = first.message if first is not None else str(exc)
+                code = first.code if first is not None else "ADAPTER_INCOMPATIBLE"
+                field_path = first.fieldPath if first is not None else None
+                raise CloudAppError(422, code, msg, field_path=field_path) from exc
 
             export_id = str(uuid.uuid4())
             content_bytes = artifact.content.encode("utf-8")
@@ -827,7 +1204,12 @@ class CloudService:
                 session.commit()
             except Exception:
                 session.rollback()
-                self._storage.delete_key(stored.storage_key)
+                cleanup_uncommitted_keys(
+                    self._storage,
+                    self._session_factory,
+                    [stored.storage_key],
+                    fallback_queue=self._fallback_cleanup_keys,
+                )
                 raise
             return self._export_to_dto(rec, include_content=True, override_content=artifact.content)
 
@@ -850,6 +1232,16 @@ class CloudService:
 
     # ---- Explicit Sync Packages & Read-Only SQLite Import ----
 
+    def list_package_samples(self, owner_id: str, project_id: str) -> list[CloudSnapshotSummary]:
+        with self._session_factory() as session:
+            project, _, _ = self._get_owned_project_bundle(session, owner_id, project_id)
+            snapshots = session.scalars(
+                select(CloudPageSnapshot)
+                .where(CloudPageSnapshot.project_id == project.id)
+                .order_by(CloudPageSnapshot.captured_at.desc(), CloudPageSnapshot.id)
+            )
+            return [_snapshot_to_dto(snapshot) for snapshot in snapshots]
+
     def export_project_package(
         self, owner_id: str, project_id: str, req: ProjectPackageExportRequest
     ) -> ProjectPackageV1:
@@ -870,10 +1262,19 @@ class CloudService:
                 select(CloudProjectCommunityOrigin).where(CloudProjectCommunityOrigin.project_id == proj.id)
             ).scalar_one_or_none()
 
+            if req.includeSamples and req.snapshotIds is not None and len(req.snapshotIds) == 0:
+                raise CloudAppError(
+                    422,
+                    "EMPTY_SNAPSHOT_SELECTION",
+                    "When includeSamples is true and snapshotIds is specified, select at least one snapshot or set includeSamples=false.",
+                    field_path="snapshotIds",
+                )
+
             current_ver_num: int | None = None
-            versions_out: list[PackageRuleVersionEntry] = []
             selected_snap_ids: set[str] = set(req.snapshotIds or [])
             bound_snap_ids: set[str] = set()
+            alias_by_snap_id: dict[str, str] = {}
+            rs_meta: list[tuple[CloudRuleSet, dict[str, str], list[str]]] = []
 
             for rs in rule_sets:
                 if rs.id == src.current_version_id:
@@ -881,26 +1282,23 @@ class CloudService:
                 links = session.execute(
                     select(CloudRuleSetSample).where(CloudRuleSetSample.rule_set_id == rs.id)
                 ).scalars().all()
-                stage_refs = {ln.stage: ln.snapshot_id for ln in links}
-                bound_snap_ids.update(stage_refs.values())
-                prov = prov_map.get(rs.id)
-                versions_out.append(
-                    PackageRuleVersionEntry(
-                        sourceRuleSetId=rs.id,
-                        version=rs.version,
-                        schemaVersion=rs.schema_version,
-                        spec=json.loads(rs.spec_json),
-                        specSha256=rs.spec_sha256,
-                        parentSourceRuleSetId=rs.parent_version_id,
-                        origin=rs.origin,
-                        stageSnapshotRefs=stage_refs,
-                        restoredFromSourceRuleSetId=prov.restored_from_version_id if prov else None,
-                        changeSummary=prov.change_summary if prov else None,
-                        createdAt=_iso(rs.created_at) or "",
-                    )
-                )
+                raw_stage_refs = {ln.stage: ln.snapshot_id for ln in links}
+                bound_snap_ids.update(raw_stage_refs.values())
+                cp_rows = session.execute(
+                    select(CloudRuleSetContentPage)
+                    .where(CloudRuleSetContentPage.rule_set_id == rs.id)
+                    .order_by(CloudRuleSetContentPage.page_index.asc())
+                ).scalars().all()
+                raw_cp_refs = [cp.snapshot_id for cp in cp_rows]
+                bound_snap_ids.update(raw_cp_refs)
+                for cp in cp_rows:
+                    if cp.requested_url:
+                        alias_by_snap_id[cp.snapshot_id] = cp.requested_url
+                rs_meta.append((rs, raw_stage_refs, raw_cp_refs))
 
             samples_out: list[PackageSampleEntry] = []
+            included_sample_ids: set[str] = set()
+            exported_samples_by_id: dict[str, PageSample] = {}
             if req.includeSamples:
                 all_snaps = session.execute(
                     select(CloudPageSnapshot).where(CloudPageSnapshot.project_id == proj.id)
@@ -922,19 +1320,81 @@ class CloudService:
                         expected_sha256=sn.sha256,
                         expected_byte_size=sn.byte_size,
                     )
+                    req_alias = sn.requested_url or alias_by_snap_id.get(sn.id)
+                    sn_req_method = sn.request_method if sn.request_method in ("GET", "POST") else None
+                    sn_obs_redirects = _parse_cloud_observed_redirects(sn.observed_redirects_json)
+                    sn_sample_fmt = sn.sample_format if sn.sample_format in ("html", "json") else None
                     samples_out.append(
                         PackageSampleEntry(
                             sourceSnapshotId=sn.id,
                             stage=sn.stage,  # type: ignore[arg-type]
                             pageUrl=sn.page_url,
+                            requestedUrl=req_alias,
+                            requestMethod=sn_req_method,  # type: ignore[arg-type]
+                            requestBodySha256=sn.request_body_sha256,
+                            observedRedirects=sn_obs_redirects,
                             inputKind=sn.input_kind,
                             encoding=sn.encoding,
+                            sampleFormat=sn_sample_fmt,  # type: ignore[arg-type]
                             sha256=sn.sha256,
                             byteSize=sn.byte_size,
                             capturedAt=_iso(sn.captured_at) or "",
                             htmlBase64=base64.b64encode(raw).decode("ascii"),
                         )
                     )
+                    included_sample_ids.add(sn.id)
+                    exported_samples_by_id[sn.id] = build_page_sample_from_bytes(
+                        raw=raw,
+                        page_url=sn.page_url,
+                        requested_url=req_alias,
+                        stage=sn.stage,  # type: ignore[arg-type]
+                        input_kind=sn.input_kind,
+                        encoding=sn.encoding,
+                        sample_format=sn_sample_fmt,  # type: ignore[arg-type]
+                        expected_sha256=sn.sha256,
+                        expected_byte_size=sn.byte_size,
+                        captured_at=sn.captured_at,
+                        request_method=sn_req_method,  # type: ignore[arg-type]
+                        request_body_sha256=sn.request_body_sha256,
+                        observed_redirects=sn_obs_redirects,
+                    )
+
+            versions_out: list[PackageRuleVersionEntry] = []
+            export_diagnostics: list[str] = []
+            for rs, raw_stage_refs, raw_cp_refs in rs_meta:
+                spec_dict = json.loads(rs.spec_json)
+                stage_refs, cp_snapshot_refs, omitted_stages, omitted_cp, replay_scope, ver_diags = (
+                    resolve_version_export_bindings(
+                        version=rs.version,
+                        spec_dict=spec_dict,
+                        raw_stage_refs=raw_stage_refs,
+                        raw_cp_refs=raw_cp_refs,
+                        include_samples=bool(req.includeSamples),
+                        included_sample_ids=included_sample_ids,
+                        exported_samples_by_id=exported_samples_by_id,
+                    )
+                )
+                export_diagnostics.extend(ver_diags)
+                prov = prov_map.get(rs.id)
+                versions_out.append(
+                    PackageRuleVersionEntry(
+                        sourceRuleSetId=rs.id,
+                        version=rs.version,
+                        schemaVersion=rs.schema_version,
+                        spec=spec_dict,
+                        specSha256=rs.spec_sha256,
+                        parentSourceRuleSetId=rs.parent_version_id,
+                        origin=rs.origin,
+                        stageSnapshotRefs=stage_refs,
+                        contentPageSnapshotRefs=cp_snapshot_refs,
+                        omittedStageBindings=omitted_stages,
+                        omittedContentPageCount=omitted_cp,
+                        replayScope=replay_scope,
+                        restoredFromSourceRuleSetId=prov.restored_from_version_id if prov else None,
+                        changeSummary=prov.change_summary if prov else None,
+                        createdAt=_iso(rs.created_at) or "",
+                    )
+                )
 
             comm_dto = None
             if co_row is not None:
@@ -964,6 +1424,7 @@ class CloudService:
                 samplesIncluded=bool(req.includeSamples),
                 samples=samples_out,
                 excludedLocalOnlyCategories=list(EXCLUDED_LOCAL_ONLY_CATEGORIES),
+                exportDiagnostics=export_diagnostics,
             )
 
     def stage_import_upload(self, owner_id: str, req: ProjectPackageUploadRequest) -> ImportUploadResponse:
@@ -1069,6 +1530,13 @@ class CloudService:
                 .where(CloudRuleSetSample.rule_set_id == rs.id)
             ).all()
             sample_refs = {ln.stage: _snapshot_to_dto(sn) for ln, sn in links}
+            cp_links = session.execute(
+                select(CloudRuleSetContentPage, CloudPageSnapshot)
+                .join(CloudPageSnapshot, CloudRuleSetContentPage.snapshot_id == CloudPageSnapshot.id)
+                .where(CloudRuleSetContentPage.rule_set_id == rs.id)
+                .order_by(CloudRuleSetContentPage.page_index.asc())
+            ).all()
+            content_page_refs = [_snapshot_to_dto(sn, requested_url=cp.requested_url) for cp, sn in cp_links]
             prov = session.get(CloudRuleSetProvenance, rs.id)
             prov_dto = None
             if prov is not None:
@@ -1093,6 +1561,7 @@ class CloudService:
                     origin=rs.origin,
                     spec=json.loads(rs.spec_json),
                     sampleRefs=sample_refs,
+                    contentPageRefs=content_page_refs,
                     provenance=prov_dto,
                     createdAt=_iso(rs.created_at) or "",
                 )
@@ -1115,6 +1584,19 @@ class CloudService:
                 sampleSummary=json.loads(res.sample_summary_json),
                 durationMs=res.duration_ms,
             )
+        pg_row = session.get(CloudTestRunPagination, run.id)
+        content_verification_scope: ContentVerificationScope | None = None
+        content_page_refs: list[CloudSnapshotSummary] = []
+        if pg_row is not None:
+            content_verification_scope = pg_row.content_verification_scope  # type: ignore[assignment]
+            if pg_row.content_page_refs_json:
+                content_page_refs = [
+                    CloudSnapshotSummary.model_validate(item) for item in json.loads(pg_row.content_page_refs_json)
+                ]
+            if pg_row.content_pagination_json and "content" in stages:
+                stages["content"].pagination = ContentPaginationReport.model_validate(
+                    json.loads(pg_row.content_pagination_json)
+                )
         return CloudTestRunResponse(
             testRunId=run.id,
             ownerId=run.owner_id,
@@ -1130,6 +1612,8 @@ class CloudService:
             ok=run.ok,
             diagnostics=[Diagnostic.model_validate(d) for d in json.loads(run.diagnostics_json)],
             stages=stages,
+            contentPageRefs=content_page_refs,
+            contentVerificationScope=content_verification_scope,
             durationMs=run.duration_ms,
             createdAt=_iso(run.created_at) or "",
         )

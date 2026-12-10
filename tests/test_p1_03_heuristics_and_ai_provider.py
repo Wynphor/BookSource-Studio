@@ -386,6 +386,7 @@ async def test_p1_03_manual_openai_provider_and_failure_resilience(tmp_path: Pat
                     "name": "Controlled Mock OpenAI",
                     "endpoint": f"http://127.0.0.1:{mock_port}/alt",
                     "defaultModel": "mock-repair-v1",
+                    "apiKey": secret_key,
                     "timeoutSeconds": 0.35,
                 },
             )
@@ -420,6 +421,7 @@ async def test_p1_03_manual_openai_provider_and_failure_resilience(tmp_path: Pat
                     "name": "Controlled Mock OpenAI",
                     "endpoint": f"http://127.0.0.1:{mock_port}",
                     "defaultModel": "mock-novel-v1",
+                    "apiKey": secret_key,
                     "timeoutSeconds": 0.35,
                 },
             )

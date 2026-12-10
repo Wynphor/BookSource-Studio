@@ -2,13 +2,16 @@
 
 ## 1. 工作区状态与阶段结论
 
-- **工作区状态**：`c:\Users\Lenovo\Desktop\workspaces\Programs\书源生成` 不包含 `.git` 元数据（无本地 Git 仓库与远端绑定），所有 P4 静态社区、连续发布可信历史基线、GitHub Pages 防回退与 PR 必选门禁、工作台与验证产物均以本地文件和可复现构建/测试证据交付（连续发布与 Pages/PR 门禁路径已在本机通过临时裸仓库 `origin.git` 与稀疏检出完整演练）。线上 GitHub Pages 发布与真实分支保护配置需在仓库所有者初始化/授权 Git 仓库与 Pages 环境后执行。
+- **工作区状态（第 6 项发布验收更新）**：工作区现已绑定远端 GitHub 仓库 `https://github.com/Wynphor/BookSource-Studio.git`（基线 `HEAD` 为 `286253925f71797e626f06933bb4feb1885fb996`），GitHub Pages 已部署运行于 `https://wynphor.github.io/BookSource-Studio/`（Actions 运行记录 [runs/45971184012](https://github.com/Wynphor/BookSource-Studio/actions/runs/45971184012) 与 [runs/45970481285](https://github.com/Wynphor/BookSource-Studio/actions/runs/45970481285)）；但在第 6 项核查中确认 `main` 分支 `protected: false`（**需修正**），且真实 PR 触发/推进重测及当前发布候选（RC）推送后线上防回退仍因缺少写权限与 `gh` CLI 标为 **待验证**。线上 Pages 与本地引擎配对及权限拒绝降级已在 Chrome/Edge 实测 **通过**，完整最新验收数据见 [docs/release-acceptance-report.md](release-acceptance-report.md)（以下第 2–8 节保留 P4 交付基线记录）。
+- **早期 P4 交付时状态（历史基线）**：`c:\Users\Lenovo\Desktop\workspaces\Programs\书源生成` 当时尚未包含 `.git` 元数据，连续发布可信历史基线、GitHub Pages 防回退与 PR 必选门禁在本机通过临时裸仓库 `origin.git` 与稀疏检出完整演练。
 - **阶段结论**：
 
 | 验证对象 | 环境与条件 | 当前结论 | 说明 |
 | --- | --- | --- | --- |
 | **本地静态社区校验、可信历史状态、GitHub Pages 防回退/PR 门禁回归、Vue 双路径构建与 P0–P4 自动化端到端验证** | Windows 本机 `.venv` + Git CLI 裸仓库/稀疏检出 + Chrome 无头浏览器 + FastAPI 同源工作台 | **通过** | `powershell -ExecutionPolicy Bypass -File .\scripts\run_p4_verify.ps1` 退出码 `0`；**`62 passed in 229.05s (0:03:49)`**（P0 21 + P1 9 + P2 12 + P3 10 + P4 10，0 failed，0 skipped）。 |
-| **真实 GitHub Pages 部署与线上 PR 工作流触发** | 需仓库所有者授权创建/推送远端 Git 仓库、配置 `main` 分支保护并启用 `github-pages` 环境 | **待验证** | 本地已完成门禁脚本与 Git 模拟，真实 GitHub 事件载荷与远端托管行为待远端确认，见第 6.2 节、第 8 节与第 9 节。 |
+| **真实 GitHub Pages 浏览与本地引擎跨源配对/降级** | 线上 `https://wynphor.github.io/BookSource-Studio/` + Chrome `158.0.8127.108` & Edge `158.0.4370.61` | **通过** | 第 6 项实测：无本地引擎可正常浏览 `#/community`（2 条目、0 报错）；未授 `local-network-access` 权限时触发浏览器原生拦截并展示 `NETWORK_OR_PERMISSION_BLOCKED` 与同源降级链接；授权后完成配对并拒绝重放；拒绝时点击降级链接正常进入本地同源工作台，详见 [release-acceptance-report.md](release-acceptance-report.md)。 |
+| **GitHub `main` 分支保护配置** | `Wynphor/BookSource-Studio` 公开分支 API 核查 | **需修正** | 第 6 项核查返回 `protected: false`，尚未按第 8 节开启分支保护与 `validate-submissions` 必选检查。 |
+| **真实 GitHub 测试 PR、推进重测与 RC 线上防回退** | 需仓库所有者 `gh`/GitHub 写权限及配置分支保护 | **待验证** | 远端已有基线 `2862539` 部署，PR 数为 `0`；本地已完成门禁脚本与裸仓库模拟，真实 PR 事件载荷与 RC 防回退待有授权后验证。 |
 | **Android Legado `3.26101819` 真实阅读器实测** | 本机无 `adb` 与连接 Android 设备 | **待验证** | 已完成 `legado-3@3.26101819` 社区构建导出与金样字节校验，真机补验步骤见第 9 节。 |
 | **VS Code Code Novel Reader `0.7.4` (`xiaoyangxea.code-novel-reader`) 真实扩展实测** | 本机 VS Code 未安装 `code-novel-reader` 扩展 | **待验证** | 已完成同页夹具 `code-novel-reader@0.7.4` 双格式导出与上游契约一致校验，实机补验步骤见第 9 节。 |
 
@@ -131,13 +134,15 @@ powershell -ExecutionPolicy Bypass -File .\scripts\start_local_engine.ps1
 4. 启用 **Restrict deletions**、**Block force pushes**，禁止直接推送 `main`，对 `.github/workflows/**`、`scripts/**`、`core/**`、`community/state.json`、`community/takedowns.json` 启用 CODEOWNERS 强制审核。
 5. 对 **`github-pages`** Environment 配置 Deployment branches 仅允许 `main`，确保部署凭据（`pages: write` / `id-token: write`）与只读 PR 校验严格隔离。
 
+2026-12-10 已回读 `Wynphor/BookSource-Studio` 的分支保护与 Pages 环境规则。GitHub Actions `validate-submissions` 为严格必选检查，维护者批准数为 1，并启用失效旧批准、CODEOWNERS 审核和管理员保护。强推和删除均禁用，Pages 环境只有 `main`。路径级 `.github/CODEOWNERS` 随 RC 合入后生效。现有只读社区工作流的 `pull_request_target` 由精确路径的 [Actions 策略 28628](https://github.com/Wynphor/BookSource-Studio/settings/actions/rules/28628) 放行。
+
 ---
 
 ## 9. 待验证项目与补验步骤
 
 | 待验证项目 | 缺少环境/原因 | 补验步骤 |
 | --- | --- | --- |
-| **真实 GitHub Pages 发布与线上 PR 工作流** | 当前工作区无 `.git` 元数据与 GitHub 远端仓库/所有者授权 | 1. 初始化 Git 并推送至 GitHub；按第 8 节配置 `main` 分支保护（含 `validate-submissions` 必选与 **Require branches to be up to date**）和 `github-pages` 环境分支限制。<br>2. 触发 `Deploy Static Pages & Community Catalog` 发布并验证 `https://<owner>.github.io/booksource-studio/#/community`；在非 `main` 分支手动触发确认被拒绝、同一最新 `main` 重跑通过、陈旧构建被阻止。<br>3. 开启测试 PR 验证：纯文档 PR 以 `NO_COMMUNITY_DATA_CHANGES` 放行；推进 `main` 后旧社区 PR 被要求同步重测。 |
+| **GitHub RC 合入与新版 Pages** | 保护配置、真实测试 PR、现有线上基线的旧构建拦截已验证。待独立维护者批准 RC。 | 通过受保护 PR 合入后，验证旧社区测试 PR 必须追平 `main` 并重跑，再核对新版部署、远端与线上 SHA。证据见 [release-acceptance-report.md](release-acceptance-report.md#41-github-与-pages-实测结果)。 |
 | **Android Legado `3.26101819` 实机** | 本机无 `adb` 与连接 Android 设备 | 1. 启动受控站点 `.\.venv\Scripts\python.exe scripts\serve_fixture_site.py --host 0.0.0.0 --port 18421`。<br>2. 下载 `downloads/fixture-novel-same-page/r1/legado-3-3.26101819.json` 导入 Android Legado 3.26101819。<br>3. 在设备端实测搜索、详情、目录与正文章节阅读。 |
 | **VS Code Code Novel Reader `0.7.4` 实机** | 本机 VS Code 未安装 `xiaoyangxea.code-novel-reader` | 1. 在 VS Code 安装 `xiaoyangxea.code-novel-reader` (`0.7.4`)。<br>2. 下载 `downloads/fixture-novel-same-page/r1/code-novel-reader-0.7.4.json` 导入扩展。<br>3. 实测搜索、同页目录加载与正文章节阅读。 |
 
