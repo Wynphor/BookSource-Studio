@@ -1,0 +1,65 @@
+{
+  "baseUrl": "https://fixture.example.test",
+  "content": {
+    "body": {
+      "extract": "text",
+      "scope": "document",
+      "selector": "#chapter-content"
+    },
+    "title": {
+      "extract": "text",
+      "scope": "document",
+      "selector": "#chapter .chapter-heading"
+    }
+  },
+  "detail": {
+    "author": {
+      "extract": "text",
+      "scope": "document",
+      "selector": "#book-detail .detail-author span"
+    },
+    "title": {
+      "extract": "text",
+      "scope": "document",
+      "selector": "#book-detail .detail-title"
+    }
+  },
+  "id": "22222222-3333-4444-8555-666666666666",
+  "kind": "novel",
+  "name": "同页详情目录示例站 (v2 改版兼容)",
+  "schemaVersion": 1,
+  "search": {
+    "author": {
+      "extract": "text",
+      "scope": "item",
+      "selector": ".book-author"
+    },
+    "bookUrl": {
+      "attr": "href",
+      "extract": "attr",
+      "scope": "item",
+      "selector": "a.book-link"
+    },
+    "charset": "utf-8",
+    "listSelector": "#search-results .book-card",
+    "method": "GET",
+    "title": {
+      "extract": "text",
+      "scope": "item",
+      "selector": ".book-title a"
+    },
+    "urlTemplate": "https://fixture.example.test/search?q={keyword}"
+  },
+  "toc": {
+    "chapterUrl": {
+      "attr": "href",
+      "extract": "attr",
+      "scope": "self"
+    },
+    "listSelector": "#catalog-panel .chapter-row > a.chapter-link",
+    "title": {
+      "extract": "text",
+      "scope": "self"
+    }
+  }
+}
