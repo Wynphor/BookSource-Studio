@@ -4,16 +4,28 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from adapters.base import AdapterCapabilities, AdapterCheckResult
 from core.inspector import DomTreeNode, FieldHitPreview
 from core.repair import RepairPatchOp, ReviewFinding
-from core.runner import ChainAssertions, StageName
+from core.rule_engines import SampleFormat
+from core.runner import (
+    ChainAssertions,
+    ChainMode,
+    ContentPaginationReport,
+    ContentVerificationScope,
+    ExploreListResult,
+    StageName,
+    StageVerificationStatus,
+)
 from core.source_spec import Diagnostic
 
+from .ai.contracts import ProviderKind, ProviderKindInfo
+from .ai.credentials import CredentialStoreMode, CredentialStoreStatus
+
 AiTaskName = Literal["rule_candidate", "rule_review", "rule_repair"]
-VerificationStatus = Literal["UNTESTED", "PASSED", "FAILED", "STALE"]
+VerificationStatus = Literal["UNTESTED", "PASSED", "PARTIAL_PASSED", "FAILED", "STALE"]
 CaptureMode = Literal["manual", "http", "playwright"]
 
 
@@ -23,10 +35,15 @@ class StageSnapshotSummary(BaseModel):
     snapshotId: str
     stage: StageName
     pageUrl: str
+    requestedUrl: str | None = None
     inputKind: str
     sha256: str
     byteSize: int
     encoding: str
+    sampleFormat: SampleFormat | None = None
+    requestMethod: Literal["GET", "POST"] | None = None
+    requestBodySha256: str | None = None
+    observedRedirects: list[dict[str, Any]] | None = None
     capturedAt: str
 
 
@@ -41,9 +58,16 @@ class CreateProjectRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(min_length=1, max_length=120)
-    baseUrl: str = Field(min_length=8, max_length=256)
+    baseUrl: str | None = Field(default=None, min_length=8, max_length=256)
+    bookUrl: str | None = Field(default=None, min_length=8, max_length=1024)
     fetchStrategy: Literal["http", "playwright"] = "http"
     initialSpec: dict[str, Any] | None = None
+
+    @model_validator(mode="after")
+    def _validate_entry_url(self) -> CreateProjectRequest:
+        if not (self.baseUrl and self.baseUrl.strip()) and not (self.bookUrl and self.bookUrl.strip()):
+            raise ValueError("Provide either 'baseUrl' or 'bookUrl'.")
+        return self
 
 
 class UpdateProjectRequest(BaseModel):
@@ -77,6 +101,7 @@ class ProjectSummary(BaseModel):
     name: str
     kind: Literal["novel"] = "novel"
     baseUrl: str
+    entryBookUrl: str | None = None
     fetchStrategy: str
     revision: int
     currentVersionId: str | None = None
@@ -99,6 +124,7 @@ class RuleVersionSummary(BaseModel):
     origin: str
     immutable: bool = True
     sampleRefs: dict[str, StageSnapshotSummary] = Field(default_factory=dict)
+    contentPageRefs: list[StageSnapshotSummary] = Field(default_factory=list)
     changeSummary: str | None = None
     sourceRepairId: str | None = None
     restoredFromVersionId: str | None = None
@@ -117,7 +143,15 @@ class StageTestResultDto(BaseModel):
     diagnostics: list[Diagnostic]
     sampleSummary: dict[str, Any]
     snapshotId: str | None = None
+    pagination: ContentPaginationReport | None = None
     durationMs: int
+
+
+class TestCaseRunSnapshot(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    caseId: str
+    name: str
 
 
 class TestRunResponse(BaseModel):
@@ -126,11 +160,18 @@ class TestRunResponse(BaseModel):
     runId: str
     projectId: str
     sourceId: str
+    testCase: TestCaseRunSnapshot | None = None
     ruleSetId: str | None = None
     targetKind: Literal["draft", "version"] = "draft"
     targetVersionNumber: int | None = None
+    chainMode: ChainMode = "full_chain"
+    entryBookUrl: str | None = None
+    verifiedStages: list[StageName] = Field(default_factory=list)
+    unverifiedStages: list[StageName] = Field(default_factory=list)
+    stageStatuses: dict[str, StageVerificationStatus] = Field(default_factory=dict)
     keyword: str
     renderedSearchUrl: str
+    renderedSearchRequest: dict[str, Any] | None = None
     ok: bool
     isStale: bool
     staleReasons: list[str] = Field(default_factory=list)
@@ -138,6 +179,8 @@ class TestRunResponse(BaseModel):
     samplesFingerprint: str
     stageSnapshotIds: dict[str, str] = Field(default_factory=dict)
     sampleRefs: dict[str, StageSnapshotSummary] = Field(default_factory=dict)
+    contentPageRefs: list[StageSnapshotSummary] = Field(default_factory=list)
+    contentVerificationScope: ContentVerificationScope | None = None
     assertions: ChainAssertions | None = None
     diagnostics: list[Diagnostic] = Field(default_factory=list)
     stages: dict[str, StageTestResultDto] = Field(default_factory=dict)
@@ -172,6 +215,21 @@ class SpecDiffEntry(BaseModel):
     changeType: Literal["added", "modified", "removed"]
 
 
+class CandidateStagePreview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    stage: StageName
+    ok: bool = False
+    matchCount: int = 0
+    firstHit: Any = None
+    missingFields: list[str] = Field(default_factory=list)
+    diagnostics: list[Diagnostic] = Field(default_factory=list)
+    noiseSignals: list[str] = Field(default_factory=list)
+    needsManualReview: bool = False
+    manualReviewReason: str | None = None
+    selectedSelector: str | None = None
+
+
 class RuleCandidateResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -190,6 +248,7 @@ class RuleCandidateResponse(BaseModel):
     uncertainties: list[str] = Field(default_factory=list)
     diagnostics: list[Diagnostic] = Field(default_factory=list)
     schemaValid: bool
+    stagePreviews: dict[str, CandidateStagePreview] = Field(default_factory=dict)
     sentPreview: dict[str, Any] | None = None
     createdAt: str
     appliedAt: str | None = None
@@ -202,6 +261,7 @@ class ProjectDetailResponse(BaseModel):
     draftSpec: dict[str, Any]
     draftValidation: dict[str, Any]
     stageSnapshots: dict[str, StageSnapshotSummary] = Field(default_factory=dict)
+    contentContinuationSnapshots: list[StageSnapshotSummary] = Field(default_factory=list)
     versions: list[RuleVersionSummary] = Field(default_factory=list)
     latestTestRun: TestRunResponse | None = None
     testRuns: list[TestRunResponse] = Field(default_factory=list)
@@ -217,11 +277,25 @@ class CaptureSnapshotRequest(BaseModel):
     stage: StageName
     mode: CaptureMode
     pageUrl: str = Field(min_length=1, max_length=1024)
+    requestedUrl: str | None = Field(default=None, max_length=1024)
     html: str | None = None
     sha256: str | None = None
     byteSize: int | None = None
     waitSelector: str | None = None
     expectedRevision: int | None = Field(default=None, ge=1)
+    contentPageRole: Literal["primary", "continuation"] = "primary"
+    responseEncoding: Literal["utf-8", "gbk"] | None = None
+    sampleFormat: SampleFormat | None = None
+
+
+class CaptureSearchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    keyword: str = Field(min_length=1, max_length=120)
+    mode: Literal["http", "playwright"] = "http"
+    waitSelector: str | None = None
+    expectedRevision: int | None = Field(default=None, ge=1)
+    spec: dict[str, Any] | None = None
 
 
 class CaptureSnapshotResponse(BaseModel):
@@ -230,6 +304,31 @@ class CaptureSnapshotResponse(BaseModel):
     projectRevision: int
     snapshot: StageSnapshotSummary
     verificationStatus: VerificationStatus
+    decodedCharset: str | None = None
+    searchRequest: dict[str, Any] | None = None
+
+
+class AutoCaptureContentPagesRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["http", "playwright"] = "http"
+    waitSelector: str | None = None
+    expectedRevision: int | None = Field(default=None, ge=1)
+
+
+class AutoCaptureContentPagesResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    projectRevision: int
+    capturedSnapshots: list[StageSnapshotSummary] = Field(default_factory=list)
+    pagination: ContentPaginationReport
+    verificationStatus: VerificationStatus
+
+
+class DeleteContentPageRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expectedRevision: int = Field(ge=1)
 
 
 class AnalyzeWebsiteRequest(BaseModel):
@@ -238,13 +337,96 @@ class AnalyzeWebsiteRequest(BaseModel):
     stage: Literal["all", "search", "detail", "toc", "content"] = "all"
 
 
-class RunChainTestRequest(BaseModel):
+class ChainTestInputs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    chainMode: ChainMode = "full_chain"
+    keyword: str | None = Field(default=None, min_length=1, max_length=120)
+    bookUrl: str | None = Field(default=None, min_length=8, max_length=1024)
+    assertions: ChainAssertions | None = None
+
+
+class RunChainTestRequest(ChainTestInputs):
     projectId: str
     ruleSetId: str | None = None
-    keyword: str = Field(min_length=1, max_length=120)
+
+
+class SaveTestCaseRequest(ChainTestInputs):
+    name: str = Field(min_length=1, max_length=120)
+
+
+class UpdateTestCaseRequest(SaveTestCaseRequest):
+    expectedRevision: int = Field(ge=1)
+
+
+class TestCaseResponse(SaveTestCaseRequest):
+    caseId: str
+    projectId: str
+    revision: int
+    createdAt: str
+    updatedAt: str
+
+
+class RunTestCaseRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ruleSetId: str | None = None
+    expectedRevision: int = Field(ge=1)
+
+
+class InlineStageSampleInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    pageUrl: str = Field(min_length=1, max_length=1024)
+    html: str = Field(min_length=1)
+    sampleFormat: SampleFormat | None = None
+    requestedUrl: str | None = None
+    sha256: str | None = None
+    byteSize: int | None = None
+
+
+class ExploreBookChainSummary(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ok: bool
+    chainMode: ChainMode
+    entryBookUrl: str | None = None
+    verifiedStages: list[StageName] = Field(default_factory=list)
+    unverifiedStages: list[StageName] = Field(default_factory=list)
+    stageStatuses: dict[str, StageVerificationStatus] = Field(default_factory=dict)
+    contentVerificationScope: ContentVerificationScope | None = None
+    stages: dict[str, StageTestResultDto] = Field(default_factory=dict)
+    diagnostics: list[Diagnostic] = Field(default_factory=list)
+
+
+class TestExploreRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    spec: dict[str, Any] | None = None
+    projectId: str | None = None
+    ruleSetId: str | None = None
+    exploreSample: InlineStageSampleInput
+    detailSample: InlineStageSampleInput | None = None
+    tocSample: InlineStageSampleInput | None = None
+    contentSample: InlineStageSampleInput | None = None
+    continuationSamples: list[InlineStageSampleInput] | None = None
+    bookIndex: int = Field(default=0, ge=0, le=50)
     assertions: ChainAssertions | None = None
+
+
+class TestExploreResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ok: bool
+    categoryTitle: str | None = None
+    categoryUrl: str
+    selectedBookIndex: int = 0
+    selectedBookUrl: str | None = None
+    searchStatus: Literal["UNVERIFIED"] = "UNVERIFIED"
+    unverifiedStages: list[StageName] = Field(default_factory=lambda: ["search"])
+    explore: ExploreListResult
+    bookChain: ExploreBookChainSummary | None = None
+    diagnostics: list[Diagnostic] = Field(default_factory=list)
 
 
 class CreateRuleVersionRequest(BaseModel):
@@ -271,7 +453,7 @@ class UpsertProviderRequest(BaseModel):
 
     providerId: str = Field(min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$")
     name: str = Field(min_length=1, max_length=120)
-    kind: Literal["openai_compatible"] = "openai_compatible"
+    kind: ProviderKind = "openai_compatible"
     endpoint: str = Field(min_length=8, max_length=512)
     defaultModel: str = Field(min_length=1, max_length=120)
     apiKey: str | None = Field(default=None, max_length=512)
@@ -279,17 +461,31 @@ class UpsertProviderRequest(BaseModel):
     enabled: bool = True
 
 
+class RotateCredentialRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    apiKey: str = Field(min_length=1, max_length=512)
+
+
+class SetCredentialStoreModeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["windows_credential_manager", "session_memory"]
+
+
 class ProviderSummaryResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     providerId: str
     name: str
-    kind: Literal["openai_compatible"]
+    kind: ProviderKind
     endpoint: str
     defaultModel: str
     credentialRef: str
-    credentialMode: Literal["session_memory"] = "session_memory"
+    credentialMode: CredentialStoreMode = "windows_credential_manager"
+    credentialStatus: Literal["configured", "missing", "store_unavailable"] = "missing"
     hasCredential: bool
+    supportsListModels: bool = True
     timeoutSeconds: float
     enabled: bool
     createdAt: str
@@ -332,8 +528,11 @@ class PreviewGeneratePayloadResponse(BaseModel):
     projectRevision: int
     task: AiTaskName
     providerId: str | None = None
+    providerKind: ProviderKind | None = None
     providerEndpoint: str | None = None
     model: str | None = None
+    hasCredential: bool = False
+    configIssueCode: str | None = None
     stage: StageName
     snapshotId: str
     snapshotSha256: str
@@ -416,6 +615,8 @@ class StageDebugResponse(BaseModel):
     fieldHits: list[FieldHitPreview] = Field(default_factory=list)
     diagnostics: list[Diagnostic] = Field(default_factory=list)
     failureSummary: list[str] = Field(default_factory=list)
+    pagination: ContentPaginationReport | None = None
+    contentPageRefs: list[StageSnapshotSummary] = Field(default_factory=list)
     durationMs: int = 0
 
 
@@ -440,6 +641,8 @@ class VersionCompareResponse(BaseModel):
     rightSpecSha256: str
     leftSampleRefs: dict[str, StageSnapshotSummary] = Field(default_factory=dict)
     rightSampleRefs: dict[str, StageSnapshotSummary] = Field(default_factory=dict)
+    leftContentPageRefs: list[StageSnapshotSummary] = Field(default_factory=list)
+    rightContentPageRefs: list[StageSnapshotSummary] = Field(default_factory=list)
     specDiff: list[SpecDiffEntry] = Field(default_factory=list)
     sampleDiff: list[SampleDiffEntry] = Field(default_factory=list)
     leftLatestRun: TestRunResponse | None = None
@@ -558,14 +761,19 @@ class PreviewRepairPayloadResponse(BaseModel):
     projectRevision: int
     task: Literal["rule_review", "rule_repair"]
     triggerKind: Literal["chain_test", "stage_debug"]
+    chainMode: ChainMode = "full_chain"
+    entryBookUrl: str | None = None
     sourceTestRunId: str | None = None
     sourceReviewId: str | None = None
     baseVersionId: str | None = None
     baseVersionNumber: int | None = None
     baseSpecSha256: str
     providerId: str | None = None
+    providerKind: ProviderKind | None = None
     providerEndpoint: str | None = None
     model: str | None = None
+    hasCredential: bool = False
+    configIssueCode: str | None = None
     keyword: str = "星海"
     assertions: ChainAssertions | None = None
     affectedStages: list[StageName] = Field(default_factory=list)
@@ -612,6 +820,8 @@ class RepairStageRetestDto(BaseModel):
     fieldHits: list[FieldHitPreview] = Field(default_factory=list)
     diagnostics: list[Diagnostic] = Field(default_factory=list)
     failureSummary: list[str] = Field(default_factory=list)
+    pagination: ContentPaginationReport | None = None
+    contentPageRefs: list[StageSnapshotSummary] = Field(default_factory=list)
     durationMs: int = 0
 
 
@@ -619,11 +829,19 @@ class RepairChainRetestDto(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     ok: bool
+    chainMode: ChainMode = "full_chain"
+    entryBookUrl: str | None = None
+    verifiedStages: list[StageName] = Field(default_factory=list)
+    unverifiedStages: list[StageName] = Field(default_factory=list)
+    stageStatuses: dict[str, StageVerificationStatus] = Field(default_factory=dict)
     keyword: str
     assertions: ChainAssertions | None = None
     renderedSearchUrl: str
+    renderedSearchRequest: dict[str, Any] | None = None
     stageSnapshotIds: dict[str, str] = Field(default_factory=dict)
     sampleRefs: dict[str, StageSnapshotSummary] = Field(default_factory=dict)
+    contentPageRefs: list[StageSnapshotSummary] = Field(default_factory=list)
+    contentVerificationScope: ContentVerificationScope | None = None
     diagnostics: list[Diagnostic] = Field(default_factory=list)
     stages: dict[str, StageTestResultDto] = Field(default_factory=dict)
     durationMs: int = 0
@@ -647,6 +865,8 @@ class RepairRunResponse(BaseModel):
     sourceId: str
     task: Literal["rule_review", "rule_repair"]
     triggerKind: Literal["chain_test", "stage_debug"]
+    chainMode: ChainMode = "full_chain"
+    entryBookUrl: str | None = None
     sourceTestRunId: str | None = None
     sourceReviewId: str | None = None
     affectedStages: list[StageName] = Field(default_factory=list)
@@ -818,6 +1038,8 @@ class PreviewSubmissionPackageResponse(BaseModel):
     sourceJson: str | None = None
     publicFields: list[PublicFieldItem] = Field(default_factory=list)
     excludedPrivateData: list[str] = Field(default_factory=list)
+    onlinePublishSupport: Literal["SUPPORTED", "LOCAL_VERIFICATION_ONLY"] = "SUPPORTED"
+    onlinePublishNote: str | None = None
 
 
 class GenerateSubmissionPackageRequest(PreviewSubmissionPackageRequest):
@@ -848,6 +1070,8 @@ class SubmissionPackageResponse(BaseModel):
     archiveBase64: str
     publicFields: list[PublicFieldItem] = Field(default_factory=list)
     excludedPrivateData: list[str] = Field(default_factory=list)
+    onlinePublishSupport: Literal["SUPPORTED", "LOCAL_VERIFICATION_ONLY"] = "SUPPORTED"
+    onlinePublishNote: str | None = None
 
 
 class CommunityImportPreviewRequest(BaseModel):
@@ -935,6 +1159,114 @@ class CommunityUpdateCompareResponse(BaseModel):
     importedToCommunityDiff: list[SpecDiffEntry] = Field(default_factory=list)
     localDraftToCommunityDiff: list[SpecDiffEntry] = Field(default_factory=list)
     recommendedAction: Literal["save_as_new_project", "up_to_date"]
+
+
+# ---- Roadmap 3: Browser Profile Lifecycle & Acquisition Policy ----
+
+
+class AcquisitionPolicyCapabilities(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    runtimeMode: Literal["production", "controlled_test"]
+    httpProductionEnforced: bool
+    httpGuarantees: list[str]
+    dynamicFetchScope: str
+    interactiveBrowserScope: str
+    dynamicFetchEnabled: bool
+    interactiveBrowserEnabled: bool
+    allowedTestHosts: list[str] = Field(default_factory=list)
+    playwrightBoundaryNotes: list[str] = Field(default_factory=list)
+
+
+class RedirectObservation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    fromUrl: str
+    toUrl: str
+    status: int
+
+
+class InteractiveProfileSessionDto(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    active: bool
+    headless: bool | None = None
+    currentUrl: str | None = None
+    initialUrl: str | None = None
+    startedAt: str | None = None
+    lastClosedAt: str | None = None
+    lastCloseReason: str | None = None
+    lastErrorCode: str | None = None
+    lastErrorMessage: str | None = None
+    blockedSubresourcesCount: int = 0
+    blockedSubresourcesSample: list[str] = Field(default_factory=list)
+    observedRedirects: list[RedirectObservation] = Field(default_factory=list)
+
+
+class WebsiteProfileBoundaryDto(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    runtimeMode: Literal["production", "controlled_test"]
+    interactiveAllowed: bool
+    dynamicFetchAllowed: bool
+    allowedHosts: list[str] = Field(default_factory=list)
+    scopeSummary: str
+
+
+class WebsiteProfileStatusResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    websiteId: str
+    projectId: str
+    baseUrl: str
+    profileId: str
+    profilePathHint: str
+    state: Literal["uninitialized", "idle", "running_interactive", "busy_capture", "locked_external"]
+    locked: bool
+    lockOwner: Literal["interactive", "dynamic_fetch", "external"] | None = None
+    exists: bool
+    diskSizeBytes: int
+    lastModifiedAt: str | None = None
+    session: InteractiveProfileSessionDto
+    boundary: WebsiteProfileBoundaryDto
+
+
+class LaunchWebsiteProfileRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    url: str | None = Field(default=None, min_length=1, max_length=1024)
+    headless: bool = False
+
+
+class LaunchWebsiteProfileResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    launched: bool = True
+    profile: WebsiteProfileStatusResponse
+
+
+class CloseWebsiteProfileResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    closed: bool
+    alreadyClosed: bool
+    profile: WebsiteProfileStatusResponse
+
+
+class ClearWebsiteProfileRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    confirmProfileId: str = Field(min_length=1, max_length=64)
+    confirmWebsiteId: str | None = Field(default=None, min_length=1, max_length=64)
+    confirmClear: bool
+
+
+class ClearWebsiteProfileResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    cleared: bool
+    existed: bool
+    profile: WebsiteProfileStatusResponse
 
 
 ProjectDetailResponse.model_rebuild()

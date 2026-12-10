@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import stat
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -89,6 +90,32 @@ def update_project_name(
     return expected_revision + 1
 
 
+def resolve_snapshot_path(snapshots_dir: Path, rel_path: str, *, for_deletion: bool = False) -> Path:
+    root = snapshots_dir.resolve()
+    candidate = root / rel_path
+    if for_deletion:
+        parts = rel_path.replace("\\", "/").split("/")
+        if any(part in ("", ".", "..") or ":" in part for part in parts):
+            raise ValueError("Invalid relative snapshot path.")
+        # Check the lexical path before resolving it so cleanup never follows a link or junction.
+        candidate = root.joinpath(*parts)
+        path = snapshots_dir
+        for part in (None, *parts):
+            if part is not None:
+                path = path / part
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                break
+            reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+            if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & reparse_flag:
+                raise ValueError("Linked snapshot paths cannot be deleted.")
+    target = candidate.resolve()
+    if root not in target.parents or (for_deletion and target != candidate):
+        raise ValueError(f"Snapshot rel_path '{rel_path}' escapes snapshots directory.")
+    return target
+
+
 def write_snapshot_atomic(
     snapshots_dir: Path,
     rel_path: str,
@@ -97,17 +124,18 @@ def write_snapshot_atomic(
     """Write snapshot via temp file + os.replace and return (path, sha256, byte_size)."""
     root = snapshots_dir.resolve()
     root.mkdir(parents=True, exist_ok=True)
-    target = (root / rel_path).resolve()
-    if root not in target.parents:
-        raise ValueError(f"Snapshot rel_path '{rel_path}' escapes snapshots directory.")
+    target = resolve_snapshot_path(root, rel_path)
     target.parent.mkdir(parents=True, exist_ok=True)
 
     tmp_path = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
-    with open(tmp_path, "wb") as fh:
-        fh.write(content_bytes)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp_path, target)
+    try:
+        with open(tmp_path, "wb") as fh:
+            fh.write(content_bytes)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, target)
+    finally:
+        tmp_path.unlink(missing_ok=True)
 
     digest = hashlib.sha256(content_bytes).hexdigest()
     return target, digest, len(content_bytes)
@@ -138,16 +166,31 @@ def find_and_clean_orphan_snapshots(
     return orphans
 
 
-def compute_samples_fingerprint(stage_snapshots: dict[str, dict[str, Any]]) -> str:
-    """Compute deterministic fingerprint over the 4 bound stage samples (snapshotId, pageUrl, sha256)."""
-    normalized = {
-        stage: {
-            "snapshotId": info.get("snapshotId", ""),
-            "pageUrl": info.get("pageUrl", ""),
-            "sha256": info.get("sha256", ""),
-        }
-        for stage, info in sorted(stage_snapshots.items())
-    }
+def compute_samples_fingerprint(stage_snapshots: dict[str, Any]) -> str:
+    """Compute deterministic fingerprint over bound stage samples and optional continuation pages."""
+    normalized: dict[str, Any] = {}
+    for stage, info in sorted(stage_snapshots.items()):
+        if isinstance(info, list):
+            items_norm: list[dict[str, Any]] = []
+            for item in info:
+                entry = {
+                    "snapshotId": item.get("snapshotId", ""),
+                    "pageUrl": item.get("pageUrl", ""),
+                    "sha256": item.get("sha256", ""),
+                }
+                if item.get("requestedUrl"):
+                    entry["requestedUrl"] = item["requestedUrl"]
+                items_norm.append(entry)
+            normalized[stage] = items_norm
+        else:
+            entry = {
+                "snapshotId": info.get("snapshotId", ""),
+                "pageUrl": info.get("pageUrl", ""),
+                "sha256": info.get("sha256", ""),
+            }
+            if info.get("requestedUrl"):
+                entry["requestedUrl"] = info["requestedUrl"]
+            normalized[stage] = entry
     canonical = json.dumps(normalized, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -167,10 +210,7 @@ def read_snapshot_verified(
     expected_sha256: str,
 ) -> str:
     """Read snapshot HTML from disk and verify SHA-256 integrity."""
-    root = snapshots_dir.resolve()
-    target = (root / rel_path).resolve()
-    if root not in target.parents:
-        raise ValueError(f"Snapshot rel_path '{rel_path}' escapes snapshots directory.")
+    target = resolve_snapshot_path(snapshots_dir, rel_path)
     if not target.is_file():
         raise FileNotFoundError(f"Snapshot file '{rel_path}' is missing.")
     raw = target.read_bytes()

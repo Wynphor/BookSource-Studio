@@ -66,6 +66,11 @@ def _split_top_level_commas(selector: str) -> list[str]:
     return parts
 
 
+def has_top_level_selector_comma(selector: str) -> bool:
+    """Return True if selector contains a top-level comma separating multiple CSS branches."""
+    return len(_split_top_level_commas(selector.strip())) > 1
+
+
 def validate_css_selector(selector: str) -> list[str]:
     """Validate selector against v1 declarative CSS subset and compile via soupsieve."""
     if not isinstance(selector, str):
@@ -181,6 +186,8 @@ class FieldExtraction:
     warning_message: str | None = None
     error_code: str | None = None
     error_message: str | None = None
+    error_field_subpath: str | None = None
+    warning_field_subpath: str | None = None
 
 
 def check_dom_budget(soup: BeautifulSoup, max_nodes: int = MAX_DOM_NODES) -> int:
@@ -189,6 +196,74 @@ def check_dom_budget(soup: BeautifulSoup, max_nodes: int = MAX_DOM_NODES) -> int
     if count > max_nodes:
         raise ValueError(f"HTML DOM node count {count} exceeds budget {max_nodes}.")
     return count
+
+
+def _read_node_raw_value(
+    node: Tag,
+    *,
+    extract: str,
+    attr: str | None,
+    preserve_newlines: bool,
+) -> str | None:
+    if extract == "text":
+        if preserve_newlines:
+            lines = [
+                " ".join(line.split())
+                for line in node.get_text("\n").splitlines()
+            ]
+            raw_value: str | None = "\n".join(line for line in lines if line)
+        else:
+            raw_value = " ".join(node.get_text(" ", strip=True).split())
+    else:
+        assert attr is not None
+        attr_val: Any = node.get(attr)
+        if attr_val is None:
+            raw_value = None
+        elif isinstance(attr_val, list):
+            raw_value = " ".join(str(x) for x in attr_val).strip()
+        else:
+            raw_value = str(attr_val).strip()
+    return raw_value if raw_value is not None and raw_value != "" else None
+
+
+def extract_all_urls(
+    root_node: Tag | BeautifulSoup,
+    *,
+    scope: str,
+    selector: str | None,
+    extract: str,
+    attr: str | None,
+    base_page_url: str,
+    allowed_origin: str,
+) -> tuple[list[str], int, str | None, str | None]:
+    """Resolve and deduplicate every non-empty URL matched by a FieldRule in DOM order."""
+    if scope == "self":
+        matches: list[Tag] = [root_node] if isinstance(root_node, Tag) else []
+    else:
+        assert selector is not None
+        validate_css_selector(selector)
+        matches = list(soupsieve.select(selector, root_node))
+
+    raw_match_count = len(matches)
+    if raw_match_count == 0:
+        return [], 0, None, None
+
+    distinct_urls: list[str] = []
+    seen: set[str] = set()
+    for node in matches:
+        raw_val = _read_node_raw_value(node, extract=extract, attr=attr, preserve_newlines=False)
+        if raw_val is None:
+            continue
+        resolved, err_code, err_msg = resolve_and_validate_url(
+            raw_val, base_page_url=base_page_url, allowed_origin=allowed_origin
+        )
+        if err_code is not None or resolved is None:
+            return distinct_urls, raw_match_count, err_code or "INVALID_URL", err_msg
+        if resolved not in seen:
+            seen.add(resolved)
+            distinct_urls.append(resolved)
+
+    return distinct_urls, raw_match_count, None, None
 
 
 def extract_field(
@@ -221,28 +296,14 @@ def extract_field(
         warning_code = "AMBIGUOUS_MATCH"
         warning_message = f"Selector matched {match_count} nodes; using the first match."
 
-    first = matches[0]
-    raw_value: str | None
-    if extract == "text":
-        if preserve_newlines:
-            lines = [
-                " ".join(line.split())
-                for line in first.get_text("\n").splitlines()
-            ]
-            raw_value = "\n".join(line for line in lines if line)
-        else:
-            raw_value = " ".join(first.get_text(" ", strip=True).split())
-    else:
-        assert attr is not None
-        attr_val: Any = first.get(attr)
-        if attr_val is None:
-            raw_value = None
-        elif isinstance(attr_val, list):
-            raw_value = " ".join(str(x) for x in attr_val).strip()
-        else:
-            raw_value = str(attr_val).strip()
+    raw_value = _read_node_raw_value(
+        matches[0],
+        extract=extract,
+        attr=attr,
+        preserve_newlines=preserve_newlines,
+    )
 
-    if raw_value is None or raw_value == "":
+    if raw_value is None:
         return FieldExtraction(
             value=None,
             match_count=match_count,

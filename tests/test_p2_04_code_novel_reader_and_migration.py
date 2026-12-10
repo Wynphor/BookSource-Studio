@@ -14,7 +14,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from bs4 import BeautifulSoup
-from sqlalchemy import inspect
+from sqlalchemy import inspect, text
 
 import core.runner as runner
 from adapters.base import AdapterExportError, build_default_registry
@@ -247,9 +247,11 @@ def test_p2_04_shared_subset_dual_export_determinism_and_incompatible_diagnostic
     assert not chk_ip.ok
     assert any(d.code == "ADAPTER_UNSUPPORTED_DOMAIN" and d.fieldPath == "baseUrl" for d in chk_ip.diagnostics)
 
-    # Syntax gating regression: XPath, JSONPath, Regex, and :has() remain gated out until verified
-    for cap in registry.list_capabilities():
-        assert cap.selectors == ["css_v1"]
+    # Syntax gating regression: default css_v1 rejects unflagged XPath/JSONPath/Regex/:has();
+    # capabilities reflect verified adapter support (Legado 3: css_v1+xpath+jsonpath+regex_post; CNR: css_v1 only).
+    caps_by_id = {cap.id: cap for cap in registry.list_capabilities()}
+    assert caps_by_id["legado-3"].selectors == ["css_v1", "xpath", "jsonpath", "regex_post"]
+    assert caps_by_id["code-novel-reader"].selectors == ["css_v1"]
     for bad_sel in ("//div[@class='book']", "$.data.books[*]", "regex:ch-\\d+", "div:has(a)"):
         bad_raw = json.loads(json.dumps(same_page_raw))
         bad_raw["search"]["listSelector"] = bad_sel
@@ -325,7 +327,19 @@ async def test_p2_04_adapter_http_endpoints_and_legacy_migration_open_test_expor
     p1_src_uuid = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
     with P1Session() as s:
         s.add(Project(id="proj-p1-1", name="Migrated SamePage Novel", kind="novel", revision=5))
-        s.add(Website(id="site-p1-1", project_id="proj-p1-1", base_url="https://fixture.example.test", fetch_strategy="http"))
+        s.flush()
+        s.execute(
+            text(
+                "INSERT INTO websites (id, project_id, base_url, fetch_strategy, created_at) "
+                "VALUES (:id, :project_id, :base_url, :fetch_strategy, CURRENT_TIMESTAMP)"
+            ),
+            {
+                "id": "site-p1-1",
+                "project_id": "proj-p1-1",
+                "base_url": "https://fixture.example.test",
+                "fetch_strategy": "http",
+            },
+        )
         src_spec = json.loads(json.dumps(same_page_raw))
         src_spec["id"] = p1_src_uuid
         s.add(
@@ -359,19 +373,24 @@ async def test_p2_04_adapter_http_endpoints_and_legacy_migration_open_test_expor
             rel = f"site-p1-1/{st}.html"
             _, digest, sz = write_snapshot_atomic(p1_snaps, rel, raw_bytes)
             snap_id = f"snap-p1-{st}"
-            s.add(
-                PageSnapshot(
-                    id=snap_id,
-                    website_id="site-p1-1",
-                    stage=st,
-                    status="captured",
-                    rel_path=rel,
-                    sha256=digest,
-                    byte_size=sz,
-                    encoding="utf-8",
-                    page_url=url,
-                    input_kind="manual",
-                )
+            s.execute(
+                text(
+                    "INSERT INTO page_snapshots "
+                    "(id, website_id, stage, status, rel_path, sha256, byte_size, encoding, page_url, input_kind, captured_at) "
+                    "VALUES (:id, :website_id, :stage, :status, :rel_path, :sha256, :byte_size, :encoding, :page_url, :input_kind, CURRENT_TIMESTAMP)"
+                ),
+                {
+                    "id": snap_id,
+                    "website_id": "site-p1-1",
+                    "stage": st,
+                    "status": "captured",
+                    "rel_path": rel,
+                    "sha256": digest,
+                    "byte_size": sz,
+                    "encoding": "utf-8",
+                    "page_url": url,
+                    "input_kind": "manual",
+                },
             )
             s.flush()
             s.add(RuleSetSample(rule_set_id="rs-p1-1", stage=st, snapshot_id=snap_id))

@@ -7,7 +7,15 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from adapters.base import AdapterCapabilities, AdapterCheckResult
-from core.runner import ChainAssertions, StageName
+from core.project_package import (
+    PackageCommunityOrigin as PackageCommunityOrigin,
+    PackageReplayScope,
+    PackageRuleVersionEntry as PackageRuleVersionEntry,
+    PackageSampleEntry as PackageSampleEntry,
+    ProjectPackageV1 as ProjectPackageV1,
+)
+from core.rule_engines import SampleFormat
+from core.runner import ChainAssertions, ContentPaginationReport, ContentVerificationScope, StageName
 from core.source_spec import Diagnostic
 
 CloudJobStatus = Literal["QUEUED", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED"]
@@ -77,11 +85,16 @@ class CreateCloudSnapshotRequest(BaseModel):
 
     stage: StageName
     pageUrl: str = Field(min_length=1, max_length=1024)
+    requestedUrl: str | None = Field(default=None, max_length=1024)
     html: str = Field(min_length=1)
     sha256: str | None = None
     byteSize: int | None = Field(default=None, ge=1)
     encoding: str = "utf-8"
+    sampleFormat: SampleFormat | None = None
     inputKind: Literal["fixture", "memory", "http", "playwright"] = "fixture"
+    requestMethod: Literal["GET", "POST"] | None = None
+    requestBodySha256: str | None = Field(default=None, pattern=r"^[a-fA-F0-9]{64}$")
+    observedRedirects: list[dict[str, Any]] | None = None
 
 
 class CloudSnapshotSummary(BaseModel):
@@ -97,7 +110,12 @@ class CloudSnapshotSummary(BaseModel):
     sha256: str
     byteSize: int
     encoding: str
+    sampleFormat: SampleFormat | None = None
     pageUrl: str
+    requestedUrl: str | None = None
+    requestMethod: Literal["GET", "POST"] | None = None
+    requestBodySha256: str | None = None
+    observedRedirects: list[dict[str, Any]] | None = None
     inputKind: str
     capturedAt: str
 
@@ -141,6 +159,7 @@ class CloudRuleVersionSummary(BaseModel):
     origin: str
     spec: dict[str, Any]
     sampleRefs: dict[str, CloudSnapshotSummary] = Field(default_factory=dict)
+    contentPageRefs: list[CloudSnapshotSummary] = Field(default_factory=list)
     provenance: CloudProvenanceDto | None = None
     createdAt: str
 
@@ -155,6 +174,7 @@ class CloudStageResultDto(BaseModel):
     extracted: dict[str, Any] | list[dict[str, Any]] | None = None
     diagnostics: list[Diagnostic]
     sampleSummary: dict[str, Any]
+    pagination: ContentPaginationReport | None = None
     durationMs: int
 
 
@@ -171,6 +191,8 @@ class CloudTestRunResponse(BaseModel):
     renderedSearchUrl: str
     specSha256: str
     samplesFingerprint: str
+    contentPageRefs: list[CloudSnapshotSummary] = Field(default_factory=list)
+    contentVerificationScope: ContentVerificationScope | None = None
     assertions: dict[str, Any] | None = None
     ok: bool
     diagnostics: list[Diagnostic]
@@ -299,68 +321,6 @@ class ProjectPackageExportRequest(BaseModel):
     snapshotIds: list[str] | None = None
 
 
-class PackageSampleEntry(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    sourceSnapshotId: str
-    stage: StageName
-    pageUrl: str
-    inputKind: str
-    encoding: str
-    sha256: str
-    byteSize: int
-    capturedAt: str
-    htmlBase64: str
-
-
-class PackageRuleVersionEntry(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    sourceRuleSetId: str
-    version: int
-    schemaVersion: int
-    spec: dict[str, Any]
-    specSha256: str
-    parentSourceRuleSetId: str | None = None
-    origin: str
-    stageSnapshotRefs: dict[str, str] = Field(default_factory=dict)
-    restoredFromSourceRuleSetId: str | None = None
-    changeSummary: str | None = None
-    createdAt: str
-
-
-class PackageCommunityOrigin(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    communityEntryId: str
-    communityRevision: int
-    communitySpecSha256: str
-    communityName: str
-    communityContributor: str
-    communityLicense: str
-    importedSpec: dict[str, Any]
-    importedAt: str
-
-
-class ProjectPackageV1(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    packageVersion: Literal[1] = 1
-    exportedAt: str
-    sourceProjectId: str
-    projectName: str
-    kind: Literal["novel"] = "novel"
-    baseUrl: str
-    fetchStrategy: Literal["http", "dynamic"] = "http"
-    currentVersionNumber: int | None = None
-    draftSpec: dict[str, Any] | None = None
-    versions: list[PackageRuleVersionEntry] = Field(default_factory=list)
-    communityOrigin: PackageCommunityOrigin | None = None
-    samplesIncluded: bool = False
-    samples: list[PackageSampleEntry] = Field(default_factory=list)
-    excludedLocalOnlyCategories: list[str] = Field(default_factory=list)
-
-
 class ImportUploadResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -426,6 +386,7 @@ class ImportPreviewResponse(BaseModel):
     alreadyImported: bool
     existingProjectId: str | None = None
     scope: ImportScopeSummary
+    versionReplayScopes: dict[int, PackageReplayScope] = Field(default_factory=dict)
     diagnostics: list[str] = Field(default_factory=list)
 
 
@@ -437,3 +398,54 @@ class ImportConfirmResponse(BaseModel):
     importedSnapshotCount: int
     rewrittenIds: dict[str, Any]
     importFingerprint: str
+
+
+class PackageSyncPreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    uploadId: str = Field(min_length=1, max_length=64)
+
+
+class PackageSyncConfirmRequest(PackageSyncPreviewRequest):
+    previewToken: str = Field(min_length=1, max_length=2048)
+    targetStateSha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class PackageSyncSampleChange(BaseModel):
+    version: int
+    stages: list[str]
+    continuationPages: bool
+
+
+class PackageSyncChanges(BaseModel):
+    projectFields: list[str] = Field(default_factory=list)
+    draftFields: list[str] = Field(default_factory=list)
+    addedVersions: list[int] = Field(default_factory=list)
+    missingVersions: list[int] = Field(default_factory=list)
+    changedVersions: list[int] = Field(default_factory=list)
+    sampleChanges: list[PackageSyncSampleChange] = Field(default_factory=list)
+
+
+class PackageSyncConflict(BaseModel):
+    code: Literal["VERSION_CONTENT_CONFLICT", "VERSION_SAMPLE_CONFLICT", "MISSING_EXISTING_VERSION", "NON_APPEND_VERSION"]
+    versions: list[int]
+
+
+class PackageSyncPreviewResponse(BaseModel):
+    status: Literal["UNCHANGED", "PACKAGE_CHANGED", "CLOUD_CHANGED", "BOTH_CHANGED", "NO_BASELINE"]
+    baselineStatus: Literal["MATCHED", "MISSING", "DIFFERENT_SOURCE"]
+    baselineAt: str | None = None
+    targetRevision: int
+    packageChanges: PackageSyncChanges
+    cloudChanges: PackageSyncChanges | None = None
+    conflicts: list[PackageSyncConflict]
+    previewToken: str | None = None
+    targetStateSha256: str
+
+
+class PackageSyncConfirmResponse(BaseModel):
+    projectId: str
+    revision: int
+    appendedVersionCount: int
+    addedSnapshotCount: int
+    alreadyApplied: bool

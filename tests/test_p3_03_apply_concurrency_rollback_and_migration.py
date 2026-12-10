@@ -12,7 +12,7 @@ import httpx
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import inspect, select
+from sqlalchemy import inspect, select, text
 
 from local_engine.ai import MockProviderState, create_mock_provider_app
 from local_engine.config import EngineConfig
@@ -517,7 +517,19 @@ async def test_p3_03_legacy_migrations_to_0005(tmp_path: Path) -> None:
     valid_spec = json.loads((FIXTURES_DIR / "specs" / "valid_novel_v1.json").read_text(encoding="utf-8"))
     with P2Session() as s:
         s.add(Project(id="proj-p2-mig", name="P2 Migrated", kind="novel", revision=1))
-        s.add(Website(id="site-p2-mig", project_id="proj-p2-mig", base_url="https://fixture.example.test"))
+        s.flush()
+        s.execute(
+            text(
+                "INSERT INTO websites (id, project_id, base_url, fetch_strategy, created_at) "
+                "VALUES (:id, :project_id, :base_url, :fetch_strategy, CURRENT_TIMESTAMP)"
+            ),
+            {
+                "id": "site-p2-mig",
+                "project_id": "proj-p2-mig",
+                "base_url": "https://fixture.example.test",
+                "fetch_strategy": "http",
+            },
+        )
         src_id = "11111111-2222-4333-8444-555555555555"
         s.add(
             SourceModel(

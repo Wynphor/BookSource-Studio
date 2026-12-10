@@ -6,29 +6,119 @@ import hashlib
 import json
 import re
 from typing import Any, Literal
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, parse_qsl, urlparse
 from uuid import UUID
 
 import jsonschema
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from .css_subset import SelectorValidationError, origin_of, parse_http_url_origin, validate_css_selector
+from .rule_engines import (
+    RegexFlags,
+    RuleType,
+    SampleFormat,
+    normalize_regex_flags,
+    validate_jsonpath_expression,
+    validate_regex_rule,
+    validate_xpath_expression,
+)
+
+CharsetName = Literal["utf-8", "gbk"]
 
 _ATTR_NAME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_-]*$")
+DEFAULT_CONTENT_MAX_PAGES = 20
+MAX_CONTENT_MAX_PAGES = 50
 
 
-def _semantic_error(code: str, message: str) -> ValueError:
+def _semantic_error(code: str, message: str, *, field_path: str | None = None) -> ValueError:
+    if field_path:
+        return ValueError(f"[SEMANTIC:{code}@{field_path}] {message}")
     return ValueError(f"[SEMANTIC:{code}] {message}")
 
 
-class FieldRule(BaseModel):
-    """Single declarative CSS extraction rule for a scalar or item-relative field."""
+class RegexRule(BaseModel):
+    """Optional post-extraction regex match/capture rule applied to extracted text."""
 
     model_config = ConfigDict(extra="forbid")
 
+    pattern: str = Field(description="Regular expression pattern applied to extracted text.")
+    group: int = Field(
+        default=0,
+        description="Capture group index (0 = full match, 1..20 = capturing group).",
+    )
+    flags: RegexFlags | None = Field(
+        default=None,
+        description="Optional regex flags subset from 'i', 'm', 's'.",
+    )
+
+    @field_validator("flags", mode="before")
+    @classmethod
+    def _validate_flags(cls, v: Any) -> RegexFlags | None:
+        if v is None:
+            return None
+        if not isinstance(v, str):
+            raise ValueError("[SELECTOR:REGEX_INVALID_FLAGS] Regex flags must be a string.")
+        try:
+            return normalize_regex_flags(v)
+        except SelectorValidationError as exc:
+            raise ValueError(f"[SELECTOR:{exc.code}] {exc.message}") from exc
+
+    @model_validator(mode="after")
+    def _validate_regex(self) -> RegexRule:
+        try:
+            validate_regex_rule(self.pattern, group=self.group, flags=self.flags)
+        except SelectorValidationError as exc:
+            sub = ".group" if exc.code == "REGEX_GROUP_OUT_OF_RANGE" else ".pattern"
+            raise ValueError(f"[SELECTOR:{exc.code}@{sub}] {exc.message}") from exc
+        return self
+
+
+def _rule_sample_format(rule_type: RuleType) -> SampleFormat:
+    return "json" if rule_type == "jsonpath" else "html"
+
+
+def _validate_list_selector_by_type(list_selector: str, list_rule_type: RuleType) -> None:
+    try:
+        if list_rule_type == "css_v1":
+            validate_css_selector(list_selector)
+        elif list_rule_type == "xpath":
+            validate_xpath_expression(list_selector, scope="document", require_elements=True)
+        else:
+            validate_jsonpath_expression(list_selector)
+    except SelectorValidationError as exc:
+        raise ValueError(f"[SELECTOR:{exc.code}@.listSelector] {exc.message}") from exc
+
+
+def _validate_stage_format_consistency(stage_name: str, rules: list[tuple[str, RuleType]]) -> None:
+    if not rules:
+        return
+    base_fp, base_rt = rules[0]
+    base_fmt = _rule_sample_format(base_rt)
+    for fp, rt in rules[1:]:
+        fmt = _rule_sample_format(rt)
+        if fmt != base_fmt:
+            raise _semantic_error(
+                "MIXED_STAGE_SAMPLE_FORMAT",
+                (
+                    f"Stage '{stage_name}' cannot mix JSONPath ({'json' if fmt == 'json' else 'html'}) "
+                    f"and HTML CSS/XPath rules in the same stage ('{base_fp}' is {base_rt}, '{fp}' is {rt})."
+                ),
+                field_path=f".{fp}.ruleType",
+            )
+
+
+class FieldRule(BaseModel):
+    """Single declarative extraction rule (css_v1, xpath, or jsonpath) plus optional regex."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    ruleType: RuleType | None = Field(
+        default=None,
+        description="Extraction rule engine: 'css_v1' (default when omitted), 'xpath', or 'jsonpath'.",
+    )
     selector: str | None = Field(
         default=None,
-        description="CSS selector within the v1 subset. Required unless scope is 'self'.",
+        description="CSS selector, XPath, or JSONPath expression. Required unless scope is 'self'.",
     )
     extract: Literal["text", "attr"] = Field(
         description="Whether to extract normalized text or an element attribute.",
@@ -41,70 +131,172 @@ class FieldRule(BaseModel):
         default="document",
         description="Extraction root: whole page ('document'), list item ('item'), or item itself ('self').",
     )
+    regex: RegexRule | None = Field(
+        default=None,
+        description="Optional post-extraction regex match/capture rule applied to extracted text.",
+    )
 
-    @field_validator("selector")
-    @classmethod
-    def _validate_selector_field(cls, v: str | None) -> str | None:
-        if v is not None:
-            validate_css_selector(v)
-        return v
+    def effective_rule_type(self) -> RuleType:
+        return self.ruleType or "css_v1"
 
     @model_validator(mode="after")
     def _validate_rule(self) -> FieldRule:
-        if self.extract == "attr":
-            if not self.attr or not _ATTR_NAME_RE.match(self.attr):
+        rtype = self.effective_rule_type()
+        if rtype == "jsonpath":
+            if self.extract == "attr":
                 raise _semantic_error(
-                    "INVALID_ATTR_RULE",
-                    "FieldRule with extract='attr' requires a valid attribute name.",
+                    "JSONPATH_ATTR_UNSUPPORTED",
+                    "FieldRule with ruleType='jsonpath' must use extract='text'.",
+                    field_path=".extract",
                 )
-        elif self.attr is not None:
-            raise _semantic_error(
-                "UNEXPECTED_ATTR_NAME",
-                "FieldRule with extract='text' must not specify 'attr'.",
-            )
+            if self.attr is not None:
+                raise _semantic_error(
+                    "JSONPATH_ATTR_UNSUPPORTED",
+                    "FieldRule with ruleType='jsonpath' must not specify 'attr'.",
+                    field_path=".attr",
+                )
+        else:
+            if self.extract == "attr":
+                if not self.attr or not _ATTR_NAME_RE.match(self.attr):
+                    raise _semantic_error(
+                        "INVALID_ATTR_RULE",
+                        "FieldRule with extract='attr' requires a valid attribute name.",
+                        field_path=".attr",
+                    )
+            elif self.attr is not None:
+                raise _semantic_error(
+                    "UNEXPECTED_ATTR_NAME",
+                    "FieldRule with extract='text' must not specify 'attr'.",
+                    field_path=".attr",
+                )
 
         if self.scope == "self":
             if self.selector is not None:
                 raise _semantic_error(
                     "UNEXPECTED_SELF_SELECTOR",
                     "FieldRule with scope='self' must omit 'selector'.",
+                    field_path=".selector",
                 )
         else:
             if not self.selector:
                 raise _semantic_error(
                     "MISSING_SELECTOR",
                     f"FieldRule with scope='{self.scope}' requires a non-empty 'selector'.",
+                    field_path=".selector",
                 )
+            try:
+                if rtype == "css_v1":
+                    validate_css_selector(self.selector)
+                elif rtype == "xpath":
+                    validate_xpath_expression(
+                        self.selector,
+                        scope=self.scope,
+                        require_elements=(self.extract == "attr"),
+                        attr_conflict_code="XPATH_ATTR_EXTRACT_CONFLICT",
+                    )
+                else:
+                    validate_jsonpath_expression(self.selector)
+            except SelectorValidationError as exc:
+                sub = ".extract" if exc.code == "XPATH_ATTR_EXTRACT_CONFLICT" else ".selector"
+                raise ValueError(f"[SELECTOR:{exc.code}@{sub}] {exc.message}") from exc
         return self
 
 
-class SearchStage(BaseModel):
-    """Novel search page extraction stage (GET + UTF-8)."""
+class SearchFormField(BaseModel):
+    """Ordered key-value form field for POST application/x-www-form-urlencoded search."""
 
     model_config = ConfigDict(extra="forbid")
 
-    method: Literal["GET"] = "GET"
-    charset: Literal["utf-8"] = "utf-8"
+    name: str = Field(min_length=1, max_length=120)
+    value: str = Field(max_length=512)
+
+    @field_validator("name")
+    @classmethod
+    def _validate_name(cls, v: str) -> str:
+        if any(ch in v for ch in ("\r", "\n")) or not v.strip():
+            raise _semantic_error(
+                "INVALID_FORM_FIELD_NAME",
+                "search.formFields[].name must be non-empty and must not contain newlines.",
+            )
+        if "{keyword}" in v:
+            raise _semantic_error(
+                "KEYWORD_IN_FORM_FIELD_NAME_FORBIDDEN",
+                "'{keyword}' must not appear in a POST form field name.",
+            )
+        return v
+
+    @field_validator("value")
+    @classmethod
+    def _validate_value(cls, v: str) -> str:
+        if any(ch in v for ch in ("\r", "\n")):
+            raise _semantic_error(
+                "INVALID_FORM_FIELD_VALUE",
+                "search.formFields[].value must not contain newlines.",
+            )
+        return v
+
+
+class SearchStage(BaseModel):
+    """Novel search page extraction stage (GET/POST, UTF-8/GBK, optional explicit cross-origin)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    method: Literal["GET", "POST"] = "GET"
+    charset: CharsetName = "utf-8"
+    responseCharset: CharsetName | None = None
+    allowedOrigin: str | None = None
     urlTemplate: str = Field(min_length=1, max_length=512)
-    listSelector: str = Field(min_length=1, max_length=160)
+    formFields: list[SearchFormField] | None = Field(default=None, min_length=1, max_length=32)
+    listRuleType: RuleType | None = Field(
+        default=None,
+        description="List rule engine: 'css_v1' (default when omitted), 'xpath', or 'jsonpath'.",
+    )
+    listSelector: str = Field(min_length=1, max_length=240)
     title: FieldRule
     bookUrl: FieldRule
     author: FieldRule | None = None
 
-    @field_validator("listSelector")
+    def effective_list_rule_type(self) -> RuleType:
+        return self.listRuleType or "css_v1"
+
+    @field_validator("allowedOrigin")
     @classmethod
-    def _validate_list_selector(cls, v: str) -> str:
-        validate_css_selector(v)
-        return v
+    def _validate_allowed_origin(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        candidate = v.strip()
+        if not candidate:
+            raise _semantic_error(
+                "INVALID_ALLOWED_ORIGIN",
+                "search.allowedOrigin must be an exact https://<host>[:<port>] origin.",
+            )
+        origin, err_code, err_msg = parse_http_url_origin(candidate)
+        if err_code is not None or origin is None:
+            code = (
+                err_code
+                if err_code in ("INVALID_URL_PORT", "URL_USERINFO_FORBIDDEN")
+                else "INVALID_ALLOWED_ORIGIN"
+            )
+            raise _semantic_error(
+                code,
+                err_msg or "search.allowedOrigin must be an exact https://<host>[:<port>] origin.",
+            )
+        parsed = urlparse(candidate)
+        if parsed.scheme.lower() != "https" or not parsed.hostname:
+            raise _semantic_error(
+                "INVALID_ALLOWED_ORIGIN",
+                "search.allowedOrigin must use the https:// scheme with a valid host.",
+            )
+        if parsed.path or parsed.params or parsed.query or parsed.fragment:
+            raise _semantic_error(
+                "INVALID_ALLOWED_ORIGIN",
+                "search.allowedOrigin must be an exact origin without path, query, or fragment.",
+            )
+        return origin
 
     @field_validator("urlTemplate")
     @classmethod
     def _validate_url_template(cls, v: str) -> str:
-        if v.count("{keyword}") != 1:
-            raise _semantic_error(
-                "INVALID_KEYWORD_TEMPLATE",
-                "search.urlTemplate must contain exactly one '{keyword}' placeholder.",
-            )
         probed = v.replace("{keyword}", "probe")
         origin, err_code, err_msg = parse_http_url_origin(probed)
         if err_code is not None or origin is None:
@@ -121,27 +313,86 @@ class SearchStage(BaseModel):
                 "URL_FRAGMENT_FORBIDDEN",
                 "search.urlTemplate must not contain a URL fragment.",
             )
-        raw_query = urlparse(v).query
-        query_params = parse_qs(raw_query, keep_blank_values=True)
-        in_query_value = any(
-            "{keyword}" in val for vals in query_params.values() for val in vals
-        )
-        if not in_query_value:
-            raise _semantic_error(
-                "KEYWORD_NOT_IN_QUERY_VALUE",
-                "'{keyword}' must appear inside a query parameter value in search.urlTemplate.",
-            )
         return v
 
     @model_validator(mode="after")
     def _validate_stage(self) -> SearchStage:
+        if self.method == "GET":
+            if self.formFields is not None:
+                raise _semantic_error(
+                    "FORM_FIELDS_FORBIDDEN_FOR_GET",
+                    "search.formFields must be omitted when search.method is 'GET'.",
+                    field_path="search.formFields",
+                )
+            if self.urlTemplate.count("{keyword}") != 1:
+                raise _semantic_error(
+                    "INVALID_KEYWORD_TEMPLATE",
+                    "search.urlTemplate must contain exactly one '{keyword}' placeholder.",
+                    field_path="search.urlTemplate",
+                )
+            raw_query = urlparse(self.urlTemplate).query
+            query_params = parse_qs(raw_query, keep_blank_values=True)
+            in_query_value = any(
+                "{keyword}" in val for vals in query_params.values() for val in vals
+            )
+            if not in_query_value:
+                raise _semantic_error(
+                    "KEYWORD_NOT_IN_QUERY_VALUE",
+                    "'{keyword}' must appear inside a query parameter value in search.urlTemplate.",
+                    field_path="search.urlTemplate",
+                )
+        else:
+            if "{keyword}" in self.urlTemplate:
+                raise _semantic_error(
+                    "KEYWORD_IN_POST_URL_FORBIDDEN",
+                    "search.urlTemplate must not contain '{keyword}' when search.method is 'POST'; place '{keyword}' in search.formFields.",
+                    field_path="search.urlTemplate",
+                )
+            if not self.formFields:
+                raise _semantic_error(
+                    "MISSING_POST_FORM_FIELDS",
+                    "search.formFields is required and must be non-empty when search.method is 'POST'.",
+                    field_path="search.formFields",
+                )
+            kw_count = sum(f.value.count("{keyword}") for f in self.formFields)
+            if kw_count != 1:
+                raise _semantic_error(
+                    "INVALID_POST_KEYWORD_TEMPLATE",
+                    "search.formFields values must contain exactly one '{keyword}' placeholder in total.",
+                    field_path="search.formFields",
+                )
+            for idx, field_item in enumerate(self.formFields):
+                try:
+                    field_item.name.encode(self.charset)
+                except UnicodeEncodeError as exc:
+                    raise _semantic_error(
+                        "FORM_FIELD_CHARSET_UNENCODABLE",
+                        f"search.formFields[{idx}].name cannot be encoded with charset '{self.charset}'.",
+                        field_path=f"search.formFields[{idx}].name",
+                    ) from exc
+                static_val = field_item.value.replace("{keyword}", "")
+                try:
+                    static_val.encode(self.charset)
+                except UnicodeEncodeError as exc:
+                    raise _semantic_error(
+                        "FORM_FIELD_CHARSET_UNENCODABLE",
+                        f"search.formFields[{idx}].value cannot be encoded with charset '{self.charset}'.",
+                        field_path=f"search.formFields[{idx}].value",
+                    ) from exc
+
+        _validate_list_selector_by_type(self.listSelector, self.effective_list_rule_type())
+        stage_rules: list[tuple[str, RuleType]] = [("listSelector", self.effective_list_rule_type())]
         for field_name in ("title", "bookUrl", "author"):
             rule = getattr(self, field_name)
-            if rule is not None and rule.scope not in ("item", "self"):
-                raise _semantic_error(
-                    "INVALID_ITEM_SCOPE",
-                    f"search.{field_name}.scope must be 'item' or 'self'.",
-                )
+            if rule is not None:
+                stage_rules.append((field_name, rule.effective_rule_type()))
+                if rule.scope not in ("item", "self"):
+                    raise _semantic_error(
+                        "INVALID_ITEM_SCOPE",
+                        f"search.{field_name}.scope must be 'item' or 'self'.",
+                        field_path=f"search.{field_name}.scope",
+                    )
+        _validate_stage_format_consistency("search", stage_rules)
         return self
 
 
@@ -158,13 +409,18 @@ class DetailStage(BaseModel):
 
     @model_validator(mode="after")
     def _validate_stage(self) -> DetailStage:
+        stage_rules: list[tuple[str, RuleType]] = []
         for field_name in ("title", "author", "description", "coverUrl", "tocUrl"):
             rule = getattr(self, field_name)
-            if rule is not None and rule.scope != "document":
-                raise _semantic_error(
-                    "INVALID_DOCUMENT_SCOPE",
-                    f"detail.{field_name}.scope must be 'document'.",
-                )
+            if rule is not None:
+                stage_rules.append((field_name, rule.effective_rule_type()))
+                if rule.scope != "document":
+                    raise _semantic_error(
+                        "INVALID_DOCUMENT_SCOPE",
+                        f"detail.{field_name}.scope must be 'document'.",
+                        field_path=f".{field_name}.scope",
+                    )
+        _validate_stage_format_consistency("detail", stage_rules)
         return self
 
 
@@ -173,25 +429,54 @@ class TocStage(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    listSelector: str = Field(min_length=1, max_length=160)
+    listRuleType: RuleType | None = Field(
+        default=None,
+        description="List rule engine: 'css_v1' (default when omitted), 'xpath', or 'jsonpath'.",
+    )
+    listSelector: str = Field(min_length=1, max_length=240)
     title: FieldRule
     chapterUrl: FieldRule
 
-    @field_validator("listSelector")
-    @classmethod
-    def _validate_list_selector(cls, v: str) -> str:
-        validate_css_selector(v)
-        return v
+    def effective_list_rule_type(self) -> RuleType:
+        return self.listRuleType or "css_v1"
 
     @model_validator(mode="after")
     def _validate_stage(self) -> TocStage:
+        _validate_list_selector_by_type(self.listSelector, self.effective_list_rule_type())
+        stage_rules: list[tuple[str, RuleType]] = [("listSelector", self.effective_list_rule_type())]
         for field_name in ("title", "chapterUrl"):
             rule = getattr(self, field_name)
+            stage_rules.append((field_name, rule.effective_rule_type()))
             if rule.scope not in ("item", "self"):
                 raise _semantic_error(
                     "INVALID_ITEM_SCOPE",
                     f"toc.{field_name}.scope must be 'item' or 'self'.",
+                    field_path=f".{field_name}.scope",
                 )
+        _validate_stage_format_consistency("toc", stage_rules)
+        return self
+
+
+class ContentPaginationRule(BaseModel):
+    """Intra-chapter pagination rule for multi-page chapter bodies."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    nextPageUrl: FieldRule
+    maxPages: int = Field(
+        default=DEFAULT_CONTENT_MAX_PAGES,
+        ge=2,
+        le=MAX_CONTENT_MAX_PAGES,
+        description="Maximum number of pages (including page 1) allowed within a single chapter.",
+    )
+
+    @model_validator(mode="after")
+    def _validate_pagination(self) -> ContentPaginationRule:
+        if self.nextPageUrl.scope != "document":
+            raise _semantic_error(
+                "INVALID_DOCUMENT_SCOPE",
+                "content.pagination.nextPageUrl.scope must be 'document'.",
+            )
         return self
 
 
@@ -202,16 +487,113 @@ class ContentStage(BaseModel):
 
     body: FieldRule
     title: FieldRule | None = None
+    pagination: ContentPaginationRule | None = None
 
     @model_validator(mode="after")
     def _validate_stage(self) -> ContentStage:
+        stage_rules: list[tuple[str, RuleType]] = []
         for field_name in ("body", "title"):
             rule = getattr(self, field_name)
-            if rule is not None and rule.scope != "document":
-                raise _semantic_error(
-                    "INVALID_DOCUMENT_SCOPE",
-                    f"content.{field_name}.scope must be 'document'.",
-                )
+            if rule is not None:
+                stage_rules.append((field_name, rule.effective_rule_type()))
+                if rule.scope != "document":
+                    raise _semantic_error(
+                        "INVALID_DOCUMENT_SCOPE",
+                        f"content.{field_name}.scope must be 'document'.",
+                        field_path=f".{field_name}.scope",
+                    )
+        if self.pagination is not None:
+            stage_rules.append(("pagination.nextPageUrl", self.pagination.nextPageUrl.effective_rule_type()))
+        _validate_stage_format_consistency("content", stage_rules)
+        return self
+
+
+_EXPLORE_FORBIDDEN_TOKENS = ("::", "&&", "\r", "\n")
+
+
+class ExploreCategory(BaseModel):
+    """Single explore/discovery category entry compatible with Legado exploreUrl."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=1, max_length=80)
+    url: str = Field(min_length=8, max_length=512)
+
+    @field_validator("title")
+    @classmethod
+    def _validate_title(cls, v: str) -> str:
+        clean = v.strip()
+        if not clean or any(tok in clean for tok in _EXPLORE_FORBIDDEN_TOKENS):
+            raise _semantic_error(
+                "INVALID_EXPLORE_CATEGORY_TITLE",
+                "explore category title must be non-empty and must not contain '::', '&&', or newlines.",
+            )
+        return clean
+
+    @field_validator("url")
+    @classmethod
+    def _validate_url(cls, v: str) -> str:
+        clean = v.strip()
+        if any(tok in clean for tok in _EXPLORE_FORBIDDEN_TOKENS):
+            raise _semantic_error(
+                "INVALID_EXPLORE_URL",
+                "explore category url must not contain '::', '&&', or newlines.",
+            )
+        origin, err_code, err_msg = parse_http_url_origin(clean)
+        if err_code is not None or origin is None:
+            code = err_code if err_code in ("INVALID_URL_PORT", "URL_USERINFO_FORBIDDEN") else "INVALID_EXPLORE_URL"
+            raise _semantic_error(code, err_msg or "explore category url must be an absolute https:// URL.")
+        parsed = urlparse(clean)
+        if parsed.scheme.lower() != "https" or not parsed.hostname:
+            raise _semantic_error(
+                "INVALID_EXPLORE_URL",
+                "explore category url must be an absolute https:// URL.",
+            )
+        if parsed.fragment:
+            raise _semantic_error(
+                "URL_FRAGMENT_FORBIDDEN",
+                "explore category url must not contain a URL fragment.",
+            )
+        return clean
+
+
+class ExploreStage(BaseModel):
+    """Optional novel explore/discovery page extraction stage (GET + UTF-8)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    method: Literal["GET"] = "GET"
+    charset: Literal["utf-8"] = "utf-8"
+    categories: list[ExploreCategory] = Field(min_length=1, max_length=20)
+    listRuleType: RuleType | None = Field(
+        default=None,
+        description="List rule engine: 'css_v1' (default when omitted), 'xpath', or 'jsonpath'.",
+    )
+    listSelector: str = Field(min_length=1, max_length=240)
+    title: FieldRule
+    bookUrl: FieldRule
+    author: FieldRule | None = None
+    coverUrl: FieldRule | None = None
+    description: FieldRule | None = None
+
+    def effective_list_rule_type(self) -> RuleType:
+        return self.listRuleType or "css_v1"
+
+    @model_validator(mode="after")
+    def _validate_stage(self) -> ExploreStage:
+        _validate_list_selector_by_type(self.listSelector, self.effective_list_rule_type())
+        stage_rules: list[tuple[str, RuleType]] = [("listSelector", self.effective_list_rule_type())]
+        for field_name in ("title", "bookUrl", "author", "coverUrl", "description"):
+            rule = getattr(self, field_name)
+            if rule is not None:
+                stage_rules.append((field_name, rule.effective_rule_type()))
+                if rule.scope not in ("item", "self"):
+                    raise _semantic_error(
+                        "INVALID_ITEM_SCOPE",
+                        f"explore.{field_name}.scope must be 'item' or 'self'.",
+                        field_path=f".{field_name}.scope",
+                    )
+        _validate_stage_format_consistency("explore", stage_rules)
         return self
 
 
@@ -225,10 +607,12 @@ class SourceSpec(BaseModel):
     kind: Literal["novel"] = "novel"
     name: str = Field(min_length=1, max_length=120)
     baseUrl: str = Field(min_length=8, max_length=256)
+    responseCharset: CharsetName | None = None
     search: SearchStage
     detail: DetailStage
     toc: TocStage
     content: ContentStage
+    explore: ExploreStage | None = None
 
     @field_validator("baseUrl")
     @classmethod
@@ -253,13 +637,93 @@ class SourceSpec(BaseModel):
     @model_validator(mode="after")
     def _validate_spec(self) -> SourceSpec:
         base_origin = origin_of(self.baseUrl)
+        expected_search_origin = self.search.allowedOrigin or base_origin
         search_origin = origin_of(self.search.urlTemplate.replace("{keyword}", "probe"))
-        if base_origin != search_origin:
+        if expected_search_origin != search_origin:
+            if self.search.allowedOrigin is not None:
+                msg = (
+                    f"search.urlTemplate origin '{search_origin}' must match declared "
+                    f"search.allowedOrigin '{self.search.allowedOrigin}'."
+                )
+            else:
+                msg = (
+                    f"search.urlTemplate origin '{search_origin}' must match baseUrl origin '{base_origin}'."
+                )
             raise _semantic_error(
                 "CROSS_ORIGIN_SEARCH_URL",
-                f"search.urlTemplate origin '{search_origin}' must match baseUrl origin '{base_origin}'.",
+                msg,
+                field_path="search.urlTemplate",
             )
+        if self.explore is not None:
+            for idx, cat in enumerate(self.explore.categories):
+                cat_origin = origin_of(cat.url)
+                if base_origin != cat_origin:
+                    raise _semantic_error(
+                        "CROSS_ORIGIN_EXPLORE_URL",
+                        f"explore.categories[{idx}].url origin '{cat_origin}' must match baseUrl origin '{base_origin}'.",
+                        field_path=f"explore.categories[{idx}].url",
+                    )
         return self
+
+    def effective_search_origin(self) -> str:
+        """Return the exact authorized origin for initiating search requests."""
+        base_origin = origin_of(self.baseUrl)
+        assert base_origin is not None
+        return self.search.allowedOrigin or base_origin
+
+    def search_allowed_origins(self) -> tuple[str, ...]:
+        """Return deduplicated allowed origins for search requests/redirects: (declared, base) or (base,)."""
+        base_origin = origin_of(self.baseUrl)
+        assert base_origin is not None
+        declared = self.search.allowedOrigin
+        if declared is not None and declared != base_origin:
+            return (declared, base_origin)
+        return (base_origin,)
+
+    def stage_allowed_origins(self, stage: str) -> tuple[str, ...]:
+        """Return allowed origins for a given stage; detail/toc/content/explore are strictly baseUrl origin."""
+        if stage == "search":
+            return self.search_allowed_origins()
+        base_origin = origin_of(self.baseUrl)
+        assert base_origin is not None
+        return (base_origin,)
+
+    def effective_search_request_charset(self) -> CharsetName:
+        """Return the charset used to encode the search keyword and POST form fields."""
+        return self.search.charset
+
+    def effective_response_charset(self, stage: str = "detail") -> CharsetName:
+        """Return the HTML response decoding charset for the given stage (default 'utf-8')."""
+        if stage == "search" and self.search.responseCharset is not None:
+            return self.search.responseCharset
+        return self.responseCharset or "utf-8"
+
+    def stage_expected_sample_format(self, stage: str) -> SampleFormat:
+        """Return expected sample document format ('html' or 'json') for the given stage."""
+        if stage == "search":
+            return _rule_sample_format(self.search.effective_list_rule_type())
+        if stage == "detail":
+            return _rule_sample_format(self.detail.title.effective_rule_type())
+        if stage == "toc":
+            return _rule_sample_format(self.toc.effective_list_rule_type())
+        if stage == "content":
+            return _rule_sample_format(self.content.body.effective_rule_type())
+        if stage == "explore" and self.explore is not None:
+            return _rule_sample_format(self.explore.effective_list_rule_type())
+        return "html"
+
+    def search_keyword_target(self) -> dict[str, str]:
+        """Return the explicit location and parameter/field name that carries '{keyword}'."""
+        if self.search.method == "POST":
+            for field_item in self.search.formFields or []:
+                if "{keyword}" in field_item.value:
+                    return {"location": "form", "fieldName": field_item.name}
+            return {"location": "form", "fieldName": ""}
+        raw_query = urlparse(self.search.urlTemplate).query
+        for key, val in parse_qsl(raw_query, keep_blank_values=True):
+            if "{keyword}" in val:
+                return {"location": "query", "paramName": key}
+        return {"location": "query", "paramName": ""}
 
 
 class Diagnostic(BaseModel):
@@ -311,15 +775,50 @@ def validate_with_json_schema(raw: dict[str, Any]) -> list[Diagnostic]:
     return diagnostics
 
 
-def _classify_pydantic_error(err: dict[str, Any]) -> tuple[str, str, str]:
+def _format_pydantic_loc(loc: tuple[Any, ...] | list[Any]) -> str:
+    if not loc:
+        return "$"
+    parts: list[str] = []
+    for part in loc:
+        if isinstance(part, int):
+            if parts:
+                parts[-1] = f"{parts[-1]}[{part}]"
+            else:
+                parts.append(f"[{part}]")
+        else:
+            parts.append(str(part))
+    return ".".join(parts) or "$"
+
+
+_DIAG_TAG_RE = re.compile(r"^([^\s\[\]]+(?:\[\d+\][^\s\[\]]*)*)\]\s*(.*)$", re.DOTALL)
+
+
+def _classify_pydantic_error(err: dict[str, Any]) -> tuple[str, str, str, str]:
     msg = str(err.get("msg", "Validation error"))
-    loc = ".".join(str(part) for part in err.get("loc", ())) or "$"
+    field_path = _format_pydantic_loc(err.get("loc", ()))
     for prefix, category in (("[SELECTOR:", "selector"), ("[SEMANTIC:", "semantic")):
         if prefix in msg:
             after = msg.split(prefix, 1)[1]
-            code, _, rest = after.partition("]")
-            return category, code.strip(), rest.strip()
-    return "schema", "SCHEMA_VALIDATION_ERROR", msg
+            matched = _DIAG_TAG_RE.match(after)
+            if matched:
+                code_part, rest = matched.group(1), matched.group(2)
+            else:
+                code_part, _, rest = after.partition("]")
+            if "@" in code_part:
+                code, _, override_fp = code_part.partition("@")
+                override_clean = override_fp.strip()
+                if override_clean.startswith("."):
+                    field_path = (
+                        f"{field_path}{override_clean}"
+                        if field_path and field_path != "$"
+                        else override_clean.lstrip(".")
+                    )
+                elif override_clean:
+                    field_path = override_clean
+            else:
+                code = code_part
+            return category, code.strip(), rest.strip(), field_path
+    return "schema", "SCHEMA_VALIDATION_ERROR", msg, field_path
 
 
 def validate_source(raw: dict[str, Any]) -> ValidationResult:
@@ -345,8 +844,7 @@ def validate_source(raw: dict[str, Any]) -> ValidationResult:
     except ValidationError as exc:
         diagnostics: list[Diagnostic] = []
         for err in exc.errors():
-            category, code, message = _classify_pydantic_error(err)
-            field_path = ".".join(str(p) for p in err.get("loc", ())) or "$"
+            category, code, message, field_path = _classify_pydantic_error(err)
             diagnostics.append(
                 Diagnostic(
                     severity="error",

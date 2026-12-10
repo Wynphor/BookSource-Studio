@@ -1,11 +1,12 @@
 <template>
   <div class="app-shell">
     <header class="app-header">
-      <h1>BookSource Studio <small>P4 静态书源社区与本地工作台</small></h1>
+      <h1>BookSource Studio</h1>
       <nav class="app-nav">
         <RouterLink to="/">概览</RouterLink>
         <RouterLink to="/community">社区目录</RouterLink>
         <RouterLink to="/workbench">本地工作台</RouterLink>
+        <RouterLink to="/cloud" data-testid="cloud-nav-link">云端工作台</RouterLink>
         <RouterLink to="/diagnostics">连接诊断</RouterLink>
       </nav>
     </header>
@@ -42,6 +43,7 @@ body {
 }
 .app-nav {
   display: flex;
+  flex-wrap: wrap;
   gap: 16px;
 }
 .app-nav a {
