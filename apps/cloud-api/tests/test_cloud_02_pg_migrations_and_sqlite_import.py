@@ -22,6 +22,7 @@ from cloud_api.db.models import (
     CloudProject,
     CloudProjectCommunityOrigin,
     CloudRuleSet,
+    CloudRuleSetContentPage,
     CloudRuleSetProvenance,
     CloudRuleSetSample,
     CloudSourceModel,
@@ -84,10 +85,12 @@ async def test_cloud_02_pg_migrations_constraints_and_local_sqlite_package_impor
         "project_community_origins",
         "page_snapshots",
         "rule_set_samples",
+        "rule_set_content_pages",
         "jobs",
         "job_events",
         "test_runs",
         "test_results",
+        "test_run_pagination",
         "exports",
     }
     assert expected_tables.issubset(tables)
@@ -162,6 +165,14 @@ async def test_cloud_02_pg_migrations_constraints_and_local_sqlite_package_impor
             )
             session.flush()
             session.add(CloudRuleSetSample(rule_set_id=rs1_id, stage="search", snapshot_id=snap_id))
+            session.add(
+                CloudRuleSetContentPage(
+                    rule_set_id=rs1_id,
+                    page_index=2,
+                    snapshot_id=snap_id,
+                    requested_url="https://fixture.example.test/search?q=x-alias",
+                )
+            )
             session.commit()
 
         with pytest.raises(DBAPIError, match="immutable rule_sets rows cannot be updated"):
@@ -172,6 +183,16 @@ async def test_cloud_02_pg_migrations_constraints_and_local_sqlite_package_impor
             with pg_engine.begin() as conn:
                 conn.execute(
                     text("UPDATE rule_set_provenance SET change_summary = 'tampered' WHERE rule_set_id = :id"),
+                    {"id": rs1_id},
+                )
+
+        with pytest.raises(DBAPIError, match="immutable rule_set_content_pages rows cannot be updated"):
+            with pg_engine.begin() as conn:
+                conn.execute(
+                    text(
+                        "UPDATE rule_set_content_pages SET requested_url = 'https://evil.test' "
+                        "WHERE rule_set_id = :id AND page_index = 2"
+                    ),
                     {"id": rs1_id},
                 )
 
@@ -498,6 +519,7 @@ async def test_cloud_02_pg_migrations_constraints_and_local_sqlite_package_impor
                         "triggerChecks": [
                             "trg_cloud_rule_sets_immutable",
                             "trg_cloud_rule_set_provenance_immutable",
+                            "trg_cloud_rule_set_content_pages_immutable",
                         ],
                         "legacyV0001ViaLocalExporter": {
                             "sourceProjectId": "proj-legacy-1",
@@ -722,7 +744,7 @@ async def test_cloud_02b_forward_migration_legacy_0001_variants_upgrade_and_uplo
             assert session.get(CloudProject, seeded_a["projectId"]) is not None
             assert session.get(CloudRuleSet, seeded_a["ruleSetId"]) is not None
             rev = session.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-            assert rev == "0002_p4_cloud_import_uploads"
+            assert rev == "0008_storage_cleanup_tasks"
         res_a = await _run_upload_preview_confirm_roundtrip(
             app=app_a,
             sqlite_path=sq_a,
@@ -889,7 +911,16 @@ async def test_cloud_02b_forward_migration_legacy_0001_variants_upgrade_and_uplo
     UPGRADE_0002_ARTIFACT.write_text(
         json.dumps(
             {
-                "revisions": ["0001_p4_cloud_initial", "0002_p4_cloud_import_uploads"],
+                "revisions": [
+                    "0001_p4_cloud_initial",
+                    "0002_p4_cloud_import_uploads",
+                    "0003_p4_cloud_content_pagination",
+                    "0004_cloud_snap_requested_url",
+                    "0005_cloud_snap_req_evidence",
+                    "0006_cloud_snap_sample_format",
+                    "0007_project_package_sync",
+                    "0008_storage_cleanup_tasks",
+                ],
                 "emptyDbUpgradeIdempotent": True,
                 "variantAMissingTable": {
                     "preservedProjectId": seeded_a["projectId"],

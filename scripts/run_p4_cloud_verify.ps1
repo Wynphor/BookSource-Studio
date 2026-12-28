@@ -5,6 +5,9 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$env:PYTHONUTF8 = "1"
+$env:PYTHONIOENCODING = "utf-8"
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $RepoRoot
 
@@ -128,6 +131,11 @@ try {
         Write-Host "=== 5. Run P4 Cloud verification pytest suite against isolated DB ==="
         & $PythonExe -m pytest apps/cloud-api/tests -v
         $exitCode = $LASTEXITCODE
+        if ($exitCode -eq 0) {
+            Write-Host "=== 5b. Run Roadmap 5 cloud workbench/jobs/packages/sync suites against isolated DB ==="
+            & $PythonExe -m pytest tests/test_roadmap5_cloud_workbench.py tests/test_roadmap5_cloud_chain_jobs.py tests/test_roadmap5_cloud_packages.py tests/test_roadmap5_cloud_package_sync.py -v
+            $exitCode = $LASTEXITCODE
+        }
     }
 }
 finally {

@@ -180,6 +180,14 @@
               比较新版本差异 (r{{ entryUpdateOrigin(item.entry)!.importedRevision }} → r{{ item.entry.revision }})
             </button>
           </div>
+          <template v-for="target in item.entry.targets" :key="target.path">
+            <LegadoImportLinks
+              v-if="communityUsesHttps && !isItemCorrupted(item) && !target.unavailableReason && target.adapterId === 'legado-3'"
+              :published-url="validateSafeCommunityPath(target.path)"
+              :sha256="target.sha256"
+              :byte-size="target.byteSize"
+            />
+          </template>
         </li>
       </ul>
 
@@ -299,6 +307,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { RouterLink, useRouter } from 'vue-router';
+import LegadoImportLinks from '../components/workbench/LegadoImportLinks.vue';
 import {
   ApiClientError,
   bootstrapSameOrigin,
@@ -314,6 +323,7 @@ import {
   fetchVerifiedCommunityFile,
   isSameOriginEngineMode,
   loadAndValidateCommunityIndex,
+  validateSafeCommunityPath,
   type CatalogEntryView,
   type CommunityIndexEntry,
   type CommunityTargetArtifact,
@@ -321,6 +331,7 @@ import {
 } from '../utils/communityCatalog';
 
 const router = useRouter();
+const communityUsesHttps = new URL(document.baseURI).protocol === 'https:';
 
 const loading = ref(true);
 const busy = ref(false);

@@ -1010,6 +1010,7 @@ async def test_p3_02_cross_provider_exact_payload_binding_staleness_and_redactio
                     "name": "prov-cross-rep",
                     "endpoint": f"http://127.0.0.1:{rep_alt_port}",
                     "defaultModel": "mock-repair-cross-v2",
+                    "apiKey": rep_secret,
                     "timeoutSeconds": 3.0,
                 },
             )
@@ -1038,6 +1039,7 @@ async def test_p3_02_cross_provider_exact_payload_binding_staleness_and_redactio
                     "name": "prov-cross-rep",
                     "endpoint": f"http://127.0.0.1:{rep_port}",
                     "defaultModel": "mock-repair-cross-v2",
+                    "apiKey": rep_secret,
                     "timeoutSeconds": 3.0,
                 },
             )

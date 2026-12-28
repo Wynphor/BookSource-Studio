@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 import pytest
-from playwright.async_api import async_playwright
+from playwright.async_api import async_playwright, expect
 
 from local_engine.ai import MockProviderState, create_mock_provider_app
 from local_engine.config import EngineConfig
@@ -23,6 +24,139 @@ from tests.helpers import (
 
 CHAIN_REPORT_ARTIFACT = REPO_ROOT / "tests" / "artifacts" / "p1_chain_test_report.json"
 LEGADO_EXPORT_ARTIFACT = REPO_ROOT / "tests" / "artifacts" / "p1_legado_export_sample.json"
+
+
+@pytest.mark.asyncio
+async def test_workbench_guided_workflow_on_narrow_screen(tmp_path: Path) -> None:
+    port = find_free_port()
+    app = create_app(EngineConfig(
+        host="127.0.0.1", port=port, data_dir=tmp_path / "guided", web_dist_dir=WEB_DIST_DIR,
+    ))
+    samples = (
+        ("search", "/search?q=%E6%98%9F%E6%B5%B7", "search.html"),
+        ("detail", "/book/1001.html", "detail.html"),
+        ("toc", "/book/1001/toc.html", "toc.html"),
+        ("content", "/book/1001/ch-1.html", "chapter1.html"),
+    )
+    with run_uvicorn_server(app, host="127.0.0.1", port=port):
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(channel="chrome", headless=True)
+            try:
+                page = await browser.new_page(viewport={"width": 390, "height": 844}, accept_downloads=True)
+                await page.goto(f"http://127.0.0.1:{port}/#/workbench")
+                await page.get_by_test_id("new-project-baseurl-input").fill("fixture.example.test")
+                await page.get_by_test_id("create-project-btn").click()
+                await expect(page.get_by_role("heading", name="fixture.example.test")).to_be_visible()
+                await expect(page.get_by_test_id("projects-panel")).to_be_hidden()
+                await expect(page.get_by_test_id("run-heuristic-btn")).to_be_hidden()
+                await expect(page.get_by_test_id("sample-mode-select")).to_have_value("http")
+                await page.get_by_test_id("sample-mode-select").select_option("manual")
+                for stage, path, filename in samples:
+                    await page.get_by_test_id(f"sample-tab-{stage}").click()
+                    await page.get_by_test_id(f"sample-url-input-{stage}").fill(f"https://fixture.example.test{path}")
+                    await page.get_by_test_id("sample-html-textarea").fill(
+                        (FIXTURES_DIR / "novel_site" / filename).read_text(encoding="utf-8")
+                    )
+                    await page.get_by_test_id("capture-sample-btn").click()
+                    await expect(page.get_by_test_id(f"bound-snapshot-card-{stage}")).to_contain_text("SHA-256")
+
+                await page.get_by_role("button", name="去生成规则").click()
+                await expect(page.get_by_test_id("capture-sample-btn")).to_be_hidden()
+                await expect(page.get_by_test_id("spec-detail-title-selector")).to_be_hidden()
+                await page.get_by_text("使用 AI 辅助生成（可选）", exact=True).click()
+                await expect(page.get_by_test_id("ai-provider-endpoint-input")).to_be_visible()
+                await expect(page.get_by_test_id("ai-provider-timeout-input")).to_be_hidden()
+                await page.get_by_text("服务名称、标识与超时", exact=True).click()
+                await expect(page.get_by_test_id("ai-provider-timeout-input")).to_be_visible()
+                await page.get_by_text("使用 AI 辅助生成（可选）", exact=True).click()
+                await page.get_by_test_id("run-heuristic-btn").click()
+                await page.locator('[data-testid^="apply-candidate-btn-"]').first.click()
+                await expect(page.get_by_test_id("candidate-panel-notice")).to_contain_text("已应用")
+
+                await page.get_by_role("button", name="去运行联测").click()
+                keyword = page.get_by_test_id("chain-keyword-input")
+                await expect(keyword).to_have_value("")
+                await page.get_by_test_id("run-chain-test-btn").click()
+                await expect(page.get_by_test_id("chain-export-error")).to_contain_text("请填写")
+                await keyword.fill("星海")
+                await page.get_by_test_id("workflow-step-export").click()
+                await expect(keyword).to_be_hidden()
+                await page.get_by_test_id("workflow-step-test").click()
+                await expect(keyword).to_have_value("星海")
+                await keyword.fill("灯塔")
+                await page.get_by_test_id("run-chain-test-btn").click()
+                await expect(page.get_by_test_id("latest-test-run-ok")).to_have_text("失败")
+                await expect(page.get_by_test_id("latest-test-run-box")).to_be_focused()
+                await expect(page.get_by_test_id("chain-primary-diagnostic")).to_be_visible()
+                await expect(page.get_by_test_id("chain-report-details")).to_have_attribute("open", "")
+
+                await keyword.fill("星海")
+                await page.get_by_test_id("run-chain-test-btn").click()
+                await expect(page.get_by_test_id("latest-test-run-ok")).to_contain_text("四段通过")
+                for stage, _, _ in samples:
+                    await expect(page.get_by_test_id(f"chain-stage-overview-{stage}")).to_have_text("通过")
+                await expect(page.get_by_test_id("latest-test-run-assertions")).to_be_hidden()
+                await page.get_by_text("查看联测明细", exact=True).click()
+                await expect(page.get_by_test_id("latest-test-run-assertions")).to_be_visible()
+
+                await page.get_by_role("button", name="去导出书源").click()
+                assert await page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+                await page.get_by_test_id("save-version-btn").click()
+                await expect(page.get_by_test_id("export-version-select")).to_be_visible()
+                await page.get_by_test_id("workflow-step-rules").click()
+                await page.get_by_text("手动编辑规则", exact=True).click()
+                await page.get_by_test_id("spec-name-input").fill("修改后的草稿书源")
+                await page.get_by_test_id("save-draft-btn").click()
+                await expect(page.get_by_test_id("draft-save-notice")).to_be_visible()
+                await page.get_by_test_id("workflow-step-export").click()
+                await page.get_by_test_id("export-version-select").select_option(label="当前草稿")
+                await page.get_by_test_id("export-legado-btn").click()
+                await expect(page.get_by_test_id("export-output-box")).to_be_focused()
+                async with page.expect_download() as download_info:
+                    await page.get_by_test_id("download-legado-json-link").click()
+                download = await download_info.value
+                exported = json.loads((await download.path()).read_text(encoding="utf-8"))
+                assert exported[0]["bookSourceName"] == "修改后的草稿书源"
+                await expect(page.get_by_test_id("export-output-box")).to_contain_text("生成时的草稿")
+                assert "ruleSearch" in exported[0] and "ruleContent" in exported[0]
+                await expect(page.get_by_test_id("export-json-preview")).to_be_hidden()
+                await page.get_by_text("查看文件详情", exact=True).click()
+                await expect(page.get_by_test_id("export-json-preview")).to_be_visible()
+
+                downloaded_bytes = (await download.path()).read_bytes()
+                hosted_url = "https://files.example.test/legado.json?version=2&format=json"
+                hosted_body = b"[]"
+
+                async def serve_hosted_export(route):
+                    await route.fulfill(body=hosted_body, content_type="application/json",
+                                        headers={"Access-Control-Allow-Origin": "*"})
+
+                await page.route("https://files.example.test/**", serve_hosted_export)
+                await page.get_by_text("网络导入与一键导入", exact=True).click()
+                await page.get_by_test_id("legado-hosted-url").fill(hosted_url)
+                await page.get_by_test_id("legado-verify-hosted-url").click()
+                await expect(page.get_by_role("alert").filter(has_text="托管文件和生成的书源不一致")).to_be_visible()
+                await expect(page.get_by_test_id("legado-one-click-import")).to_be_hidden()
+                hosted_body = downloaded_bytes
+                await page.get_by_test_id("legado-verify-hosted-url").click()
+                await expect(page.get_by_test_id("legado-network-url")).to_have_value(hosted_url)
+                href = await page.get_by_test_id("legado-one-click-import").get_attribute("href")
+                target = urlparse(href or "")
+                assert (target.scheme, target.netloc, target.path) == ("legado", "import", "/bookSource")
+                assert parse_qs(target.query)["src"] == [hosted_url]
+                await page.get_by_test_id("legado-hosted-url").fill("http://files.example.test/legado.json")
+                await expect(page.get_by_test_id("legado-one-click-import")).to_be_hidden()
+                await page.get_by_test_id("legado-verify-hosted-url").click()
+                await expect(page.get_by_role("alert").filter(has_text="HTTPS 文件地址")).to_be_visible()
+
+                await page.reload()
+                await expect(page.get_by_test_id("export-legado-btn")).to_be_visible()
+                await expect(keyword).to_be_hidden()
+                await page.get_by_test_id("workflow-step-tools").click()
+                await page.get_by_test_id("workspace-tool-data").click()
+                await expect(page.get_by_test_id("local-project-backup-panel")).to_be_visible()
+            finally:
+                await browser.close()
 
 
 @pytest.mark.asyncio
@@ -83,7 +217,7 @@ async def test_p1_04_workbench_full_browser_e2e_and_restart(tmp_path: Path) -> N
                         """
                     )
                     page = await ctx.new_page()
-                    await page.goto(f"http://127.0.0.1:{port1}/#/workbench", wait_until="networkidle")
+                    await page.goto(f"http://127.0.0.1:{port1}/#/workbench?view=all", wait_until="networkidle")
                     await page.wait_for_selector('[data-testid="capabilities-box"]')
 
                     # Create project
@@ -148,7 +282,7 @@ async def test_p1_04_workbench_full_browser_e2e_and_restart(tmp_path: Path) -> N
                     await page.fill('[data-testid="spec-content-title-selector"]', "h1.chapter-heading")
                     await page.click('[data-testid="save-draft-btn"]')
                     await page.wait_for_function(
-                        "() => document.querySelector('[data-testid=\"project-verification-status\"]')?.textContent?.includes('STALE')"
+                        "() => document.querySelector('[data-testid=\"project-verification-status\"]')?.textContent?.includes('需要重新联测')"
                     )
                     stale_badge = await page.text_content('[data-testid="latest-test-run-stale"]')
                     assert stale_badge and "已过期" in stale_badge
@@ -156,7 +290,7 @@ async def test_p1_04_workbench_full_browser_e2e_and_restart(tmp_path: Path) -> N
                     # Re-run chain test & save v2
                     await page.click('[data-testid="run-chain-test-btn"]')
                     await page.wait_for_function(
-                        "() => document.querySelector('[data-testid=\"project-verification-status\"]')?.textContent?.includes('PASSED')"
+                        "() => document.querySelector('[data-testid=\"project-verification-status\"]')?.textContent?.includes('四段通过')"
                     )
                     await page.click('[data-testid="save-version-btn"]')
                     await page.wait_for_selector('[data-testid="version-item-v2"]')
@@ -291,7 +425,7 @@ async def test_p1_04_workbench_full_browser_e2e_and_restart(tmp_path: Path) -> N
                 app2 = create_app(cfg2)
                 with run_uvicorn_server(app2, host="127.0.0.1", port=port2):
                     page2 = await browser.new_page()
-                    await page2.goto(f"http://127.0.0.1:{port2}/#/workbench", wait_until="networkidle")
+                    await page2.goto(f"http://127.0.0.1:{port2}/#/workbench?view=all", wait_until="networkidle")
                     await page2.wait_for_selector('[data-testid="projects-panel"]')
                     proj_a_btn = page2.locator('[data-testid^="select-project-btn-"]', has_text="星海小说测试站")
                     await proj_a_btn.click()

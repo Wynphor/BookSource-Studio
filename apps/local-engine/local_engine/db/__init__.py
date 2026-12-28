@@ -2,11 +2,20 @@
 
 from .models import (
     Base,
+    ContentPageAlias,
     PageSnapshot,
     Project,
     RuleSet,
+    RuleSetContentPage,
     RuleSetSample,
+    RuleSetTocPage,
+    SnapshotRequestEvidence,
+    SourceDraftContentPages,
+    SourceDraftTocPages,
     SourceModel,
+    TestRunEntry,
+    TestRunPagination,
+    TestRunTocPagination,
     Website,
 )
 from .session import (
@@ -20,12 +29,21 @@ from .session import (
 
 __all__ = [
     "Base",
+    "ContentPageAlias",
     "PageSnapshot",
     "Project",
     "RevisionConflictError",
     "RuleSet",
+    "RuleSetContentPage",
     "RuleSetSample",
+    "RuleSetTocPage",
+    "SnapshotRequestEvidence",
+    "SourceDraftContentPages",
+    "SourceDraftTocPages",
     "SourceModel",
+    "TestRunEntry",
+    "TestRunPagination",
+    "TestRunTocPagination",
     "Website",
     "create_session_factory",
     "create_sqlite_engine",

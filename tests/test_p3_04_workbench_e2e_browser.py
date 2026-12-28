@@ -56,7 +56,7 @@ async def test_p3_04_workbench_review_repair_apply_rollback_and_xss_safety(tmp_p
             try:
                 ctx = await browser.new_context()
                 page = await ctx.new_page()
-                await page.goto(f"http://127.0.0.1:{port}/#/workbench", wait_until="networkidle")
+                await page.goto(f"http://127.0.0.1:{port}/#/workbench?view=all", wait_until="networkidle")
                 await page.wait_for_selector('[data-testid="capabilities-box"]')
 
                 # Create project
@@ -126,6 +126,7 @@ async def test_p3_04_workbench_review_repair_apply_rollback_and_xss_safety(tmp_p
                 await page.wait_for_selector('[data-testid="draft-save-notice"]')
 
                 # Run 4-stage chain test -> pass -> save v1
+                await page.get_by_test_id("chain-keyword-input").fill("星海")
                 await page.click('[data-testid="run-chain-test-btn"]')
                 await page.wait_for_function(
                     "() => document.querySelector('[data-testid=\"latest-test-run-ok\"]')?.textContent?.includes('四段通过')"
@@ -225,7 +226,7 @@ async def test_p3_04_debug_v1_failure_preserves_version_context_and_shows_apply_
             try:
                 ctx = await browser.new_context()
                 page = await ctx.new_page()
-                await page.goto(f"http://127.0.0.1:{port}/#/workbench", wait_until="networkidle")
+                await page.goto(f"http://127.0.0.1:{port}/#/workbench?view=all", wait_until="networkidle")
                 await page.wait_for_selector('[data-testid="capabilities-box"]')
 
                 await page.fill('[data-testid="new-project-name-input"]', "P3 v1 上下文回归")
@@ -275,6 +276,7 @@ async def test_p3_04_debug_v1_failure_preserves_version_context_and_shows_apply_
                 await page.wait_for_selector('[data-testid="draft-save-notice"]')
 
                 # Run chain test on broken draft to capture v1_toc_snap_id from UI, then save formal version v1
+                await page.get_by_test_id("chain-keyword-input").fill("星海")
                 await page.click('[data-testid="run-chain-test-btn"]')
                 await page.wait_for_function(
                     "() => document.querySelector('[data-testid=\"latest-test-run-ok\"]')?.textContent?.trim() === '失败'"

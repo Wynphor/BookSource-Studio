@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import threading
 import uuid
 from collections.abc import AsyncIterator
 from datetime import datetime, timezone
@@ -27,7 +28,12 @@ from ..schemas import (
     StartCaptureJobRequest,
     StartRepairJobRequest,
 )
-from ..security import EngineAppError
+from ..security import (
+    EngineAppError,
+    sanitize_diagnostic_value,
+    sanitize_text_urls,
+    sanitize_url_for_diagnostics,
+)
 from .workbench import WorkbenchService
 
 TERMINAL_STATUSES: tuple[JobStatus, ...] = ("SUCCEEDED", "FAILED", "CANCELLED")
@@ -69,6 +75,39 @@ class JobManager:
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._cancel_flags: dict[str, asyncio.Event] = {}
         self._subscribers: dict[str, set[asyncio.Queue[JobEventDto | None]]] = {}
+        self._pre_dispatch_gate: threading.Event | None = None
+
+    async def _verify_or_fail_stale_job(self, job_id: str, prepared: Any) -> bool:
+        """Wait on optional pre-dispatch gate and re-verify active AI config/credential version."""
+        gate = self._pre_dispatch_gate
+        if gate is not None:
+            await asyncio.to_thread(gate.wait, 10.0)
+        try:
+            self._workbench.verify_prepared_ai_execution_binding(prepared)
+        except EngineAppError as exc:
+            safe_msg = self._workbench._ai_provider.redact(exc.message)
+            requires_reconf = exc.code == "AI_CONFIG_STALE"
+            self._finalize_terminal(
+                job_id,
+                status="FAILED",
+                event_type="failed",
+                progress=100,
+                message=safe_msg,
+                result={
+                    "ok": False,
+                    "errorCode": exc.code,
+                    "requiresReconfirmation": requires_reconf,
+                },
+                error_code=exc.code,
+                error_message=safe_msg,
+                data={
+                    "errorCode": exc.code,
+                    "requiresReconfirmation": requires_reconf,
+                    "recoveryHint": exc.recovery_hint,
+                },
+            )
+            return False
+        return True
 
     def recover_interrupted_jobs(self) -> int:
         """Mark any leftover QUEUED/RUNNING jobs from a prior engine run as FAILED."""
@@ -361,19 +400,23 @@ class JobManager:
             return job is None or job.cancel_requested or job.status == "CANCELLED"
 
     async def submit_capture_job(self, website_id: str, req: StartCaptureJobRequest) -> JobResponse:
-        request_fp = _canonical_request_fingerprint(
-            {
-                "websiteId": website_id,
-                "stage": req.stage,
-                "mode": req.mode,
-                "pageUrl": req.pageUrl,
-                "htmlSha256": hashlib.sha256(req.html.encode("utf-8")).hexdigest() if req.html is not None else None,
-                "sha256": req.sha256.strip().lower() if req.sha256 is not None else None,
-                "byteSize": req.byteSize,
-                "waitSelector": req.waitSelector,
-                "expectedRevision": req.expectedRevision,
-            }
-        )
+        fp_payload: dict[str, Any] = {
+            "websiteId": website_id,
+            "stage": req.stage,
+            "mode": req.mode,
+            "pageUrl": req.pageUrl,
+            "htmlSha256": hashlib.sha256(req.html.encode("utf-8")).hexdigest() if req.html is not None else None,
+            "sha256": req.sha256.strip().lower() if req.sha256 is not None else None,
+            "byteSize": req.byteSize,
+            "waitSelector": req.waitSelector,
+            "expectedRevision": req.expectedRevision,
+            "contentPageRole": req.contentPageRole,
+        }
+        if req.responseEncoding is not None:
+            fp_payload["responseEncoding"] = req.responseEncoding
+        if req.requestedUrl is not None:
+            fp_payload["requestedUrl"] = req.requestedUrl
+        request_fp = _canonical_request_fingerprint(fp_payload)
         with self._session_factory() as session:
             website = session.get(Website, website_id)
             if website is None:
@@ -408,7 +451,7 @@ class JobManager:
                         "websiteId": website_id,
                         "stage": req.stage,
                         "mode": req.mode,
-                        "pageUrl": req.pageUrl,
+                        "pageUrl": sanitize_url_for_diagnostics(req.pageUrl),
                         "requestFingerprint": request_fp,
                     },
                     ensure_ascii=False,
@@ -488,10 +531,10 @@ class JobManager:
                 status="RUNNING",
                 event_type="progress",
                 progress=45,
-                message=f"正在以 {req.mode} 模式采集 {req.pageUrl}...",
+                message=f"正在以 {req.mode} 模式采集 {sanitize_url_for_diagnostics(req.pageUrl)}...",
             )
 
-            page_url, html_text, input_kind = await self._workbench.acquire_capture_html(website_id, req)
+            acquired = await self._workbench.acquire_capture_html(website_id, req)
 
             if cancel_flag.is_set() or self._is_cancelled(job_id):
                 self._finalize_terminal(
@@ -516,10 +559,10 @@ class JobManager:
 
             def _commit_capture_terminal(session: Session, cap_res: CaptureSnapshotResponse) -> None:
                 nonlocal terminal_event
-                result_payload = {
+                result_payload: dict[str, Any] = {
                     "snapshotId": cap_res.snapshot.snapshotId,
                     "stage": cap_res.snapshot.stage,
-                    "pageUrl": cap_res.snapshot.pageUrl,
+                    "pageUrl": sanitize_url_for_diagnostics(cap_res.snapshot.pageUrl),
                     "sha256": cap_res.snapshot.sha256,
                     "byteSize": cap_res.snapshot.byteSize,
                     "projectRevision": cap_res.projectRevision,
@@ -527,6 +570,8 @@ class JobManager:
                     if hasattr(cap_res.verificationStatus, "model_dump")
                     else cap_res.verificationStatus,
                 }
+                if cap_res.decodedCharset is not None:
+                    result_payload["decodedCharset"] = cap_res.decodedCharset
                 terminal_event = self._write_terminal_in_tx(
                     session,
                     job_id,
@@ -542,9 +587,14 @@ class JobManager:
             self._workbench.commit_captured_snapshot(
                 website_id,
                 req,
-                page_url=page_url,
-                html_text=html_text,
-                input_kind=input_kind,
+                page_url=acquired.page_url,
+                html_text=acquired.html_text,
+                input_kind=acquired.input_kind,
+                requested_url=acquired.requested_url,
+                decoded_charset=acquired.decoded_charset,
+                request_method=acquired.request_method,
+                request_body_sha256=acquired.request_body_sha256,
+                observed_redirects=acquired.observed_redirects,
                 on_before_commit=_commit_capture_terminal,
             )
             if terminal_event is not None:
@@ -558,26 +608,44 @@ class JobManager:
                 message="采集任务已取消，结果未落盘。",
             )
         except EngineAppError as exc:
+            sanitized_msg = sanitize_text_urls(exc.message)
+            sanitized_details = sanitize_diagnostic_value(exc.details) if exc.details is not None else None
+            err_payload = {
+                "errorCode": exc.code,
+                "step": exc.step,
+                "category": exc.category,
+                "recoveryHint": sanitize_text_urls(exc.recovery_hint) if exc.recovery_hint else None,
+                "details": sanitized_details,
+            }
+            err_payload = {k: v for k, v in err_payload.items() if v is not None}
             self._finalize_terminal(
                 job_id,
                 status="FAILED",
                 event_type="failed",
                 progress=100,
-                message=exc.message,
+                message=sanitized_msg,
+                result=err_payload,
                 error_code=exc.code,
-                error_message=exc.message,
-                data={"errorCode": exc.code},
+                error_message=sanitized_msg,
+                data=err_payload,
             )
         except Exception as exc:
+            err_msg = f"Capture job failed unexpectedly ({type(exc).__name__})."
+            err_data = {
+                "errorCode": "JOB_INTERNAL_ERROR",
+                "step": "capture_job_execution",
+                "exceptionType": type(exc).__name__,
+            }
             self._finalize_terminal(
                 job_id,
                 status="FAILED",
                 event_type="failed",
                 progress=100,
-                message=f"采集任务异常: {type(exc).__name__}",
+                message=err_msg,
+                result=err_data,
                 error_code="JOB_INTERNAL_ERROR",
-                error_message=str(exc),
-                data={"errorCode": "JOB_INTERNAL_ERROR"},
+                error_message=err_msg,
+                data=err_data,
             )
         finally:
             self._tasks.pop(job_id, None)
@@ -747,6 +815,9 @@ class JobManager:
             ):
                 return
 
+            if not await self._verify_or_fail_stale_job(job_id, prepared):
+                return
+
             resp = await self._workbench._ai_provider.generate(prepared.cfg, prepared.model_name, prepared.gen_req)
 
             if cancel_flag.is_set() or self._is_cancelled(job_id):
@@ -774,16 +845,24 @@ class JobManager:
             def _commit_ai_terminal(session: Session, gen_dto: GenerateCandidateResponse) -> None:
                 nonlocal terminal_event
                 if not gen_dto.ok:
+                    safe_msg = self._workbench._ai_provider.redact(
+                        gen_dto.errorMessage or "模型未返回有效候选。"
+                    )
+                    safe_err = (
+                        self._workbench._ai_provider.redact(gen_dto.errorMessage)
+                        if gen_dto.errorMessage
+                        else None
+                    )
                     terminal_event = self._write_terminal_in_tx(
                         session,
                         job_id,
                         status="FAILED",
                         event_type="failed",
                         progress=100,
-                        message=gen_dto.errorMessage or "模型未返回有效候选。",
+                        message=safe_msg,
                         result={"ok": False, "usage": gen_dto.usage},
                         error_code=gen_dto.errorCode or "AI_GENERATION_FAILED",
-                        error_message=gen_dto.errorMessage,
+                        error_message=safe_err,
                         data={"errorCode": gen_dto.errorCode},
                         cancel_flag=cancel_flag,
                     )
@@ -831,9 +910,9 @@ class JobManager:
                 status="FAILED",
                 event_type="failed",
                 progress=100,
-                message=f"模型任务异常: {type(exc).__name__}",
+                message=self._workbench._ai_provider.redact(f"模型任务异常: {type(exc).__name__}"),
                 error_code="JOB_INTERNAL_ERROR",
-                error_message=str(exc),
+                error_message=self._workbench._ai_provider.redact(str(exc)),
                 data={"errorCode": "JOB_INTERNAL_ERROR"},
             )
         finally:
@@ -1034,6 +1113,9 @@ class JobManager:
                 progress=55,
                 message=f"正在等待 {prepared.cfg.providerId} ({prepared.model_name}) 返回{ '审查报告' if prepared.task == 'rule_review' else '修复补丁' }...",
             ):
+                return
+
+            if not await self._verify_or_fail_stale_job(job_id, prepared):
                 return
 
             if prepared.task == "rule_review":

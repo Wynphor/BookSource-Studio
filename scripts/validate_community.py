@@ -45,6 +45,12 @@ def main(argv: list[str] | None = None) -> int:
         help="Explicitly allow validating without a baseline (only for initial catalog bootstrap).",
     )
     parser.add_argument(
+        "--verification-samples",
+        type=Path,
+        default=None,
+        help="Optional external private verification samples JSON map (never stored inside community/submissions/).",
+    )
+    parser.add_argument(
         "--write-state",
         type=Path,
         default=None,
@@ -63,6 +69,7 @@ def main(argv: list[str] | None = None) -> int:
         candidate_state_path=args.candidate_state,
         baseline_index_path=args.baseline_index,
         allow_empty_baseline=args.allow_empty_baseline,
+        verification_samples_path=args.verification_samples,
     )
 
     if report.ok and args.write_state is not None and report.derivedState is not None:

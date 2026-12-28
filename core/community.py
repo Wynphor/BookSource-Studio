@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import io
 import json
 import re
@@ -13,9 +14,18 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_serializer, model_validator
 
-from core.runner import StageName
+from core.runner import (
+    ContentVerificationScope,
+    PageSample,
+    PaginationStopReason,
+    StageName,
+    _normalize_url_for_compare,
+    extract_toc_stop_urls,
+    normalize_observed_redirects,
+    test_stage,
+)
 from core.source_spec import Diagnostic, SourceSpec, canonical_spec_sha256, validate_source
 
 if TYPE_CHECKING:
@@ -69,10 +79,12 @@ PUBLIC_FIELD_WHITELIST: dict[str, tuple[str, ...]] = {
         "kind",
         "name",
         "baseUrl",
+        "responseCharset",
         "search",
         "detail",
         "toc",
         "content",
+        "explore",
     ),
 }
 
@@ -138,6 +150,90 @@ class PublicStageEvidence(BaseModel):
         return low
 
 
+class PublicPaginationPageEvidence(BaseModel):
+    """Sanitized single-page trace inside public pagination evidence (no sampled URLs, HTML, cookies, or paths)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    pageIndex: int = Field(ge=1, le=50)
+    sha256: str | None = None
+    byteSize: int | None = Field(default=None, ge=1)
+    status: Literal["merged", "stopped", "failed"]
+    stopReason: PaginationStopReason | None = None
+    redirected: bool = False
+
+    @field_validator("sha256")
+    @classmethod
+    def _validate_sha(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        low = v.strip().lower()
+        if not SHA256_RE.match(low):
+            raise ValueError("sha256 must be a 64-character lowercase hex SHA-256 digest.")
+        return low
+
+    @model_validator(mode="after")
+    def _validate_merged_digest(self) -> PublicPaginationPageEvidence:
+        if self.status == "merged" and (self.sha256 is None or self.byteSize is None):
+            raise ValueError("Merged pagination page evidence must include sha256 and byteSize.")
+        return self
+
+
+class PublicPaginationEvidence(BaseModel):
+    """Sanitized pagination chain evidence safe for static community manifest publication."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    verificationScope: ContentVerificationScope
+    stopReason: PaginationStopReason
+    pageCount: int = Field(ge=1, le=50)
+    contentSampleSha256: str
+    continuationPageRefs: list[PublicPaginationPageEvidence] = Field(default_factory=list, max_length=49)
+    pages: list[PublicPaginationPageEvidence] = Field(min_length=1, max_length=51)
+
+    @field_validator("contentSampleSha256")
+    @classmethod
+    def _validate_content_sha(cls, v: str) -> str:
+        low = v.strip().lower()
+        if not SHA256_RE.match(low):
+            raise ValueError("contentSampleSha256 must be a 64-character lowercase hex SHA-256 digest.")
+        return low
+
+
+class PaginationVerificationPageSample(BaseModel):
+    """External private verification sample page (loaded outside community/submissions/ via --verification-samples)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    pageUrl: str = Field(min_length=8, max_length=1024)
+    html: str = Field(min_length=1)
+    requestedUrl: str | None = Field(default=None, min_length=8, max_length=1024)
+
+
+class PaginationVerificationEntry(BaseModel):
+    """Ordered external samples needed to offline-replay a paginated submission."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    toc: PaginationVerificationPageSample
+    content: PaginationVerificationPageSample
+    continuations: list[PaginationVerificationPageSample] = Field(default_factory=list)
+
+
+def load_verification_samples_map(path: Path) -> dict[str, PaginationVerificationEntry]:
+    """Load an external `--verification-samples` JSON file keyed by `<entryId>/r<rev>` or `<entryId>`."""
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError("Verification samples file must contain a JSON object.")
+    entries_raw = raw.get("entries") if isinstance(raw.get("entries"), dict) and len(raw) <= 2 else raw
+    if not isinstance(entries_raw, dict):
+        raise ValueError("Verification samples 'entries' must be a JSON object.")
+    out: dict[str, PaginationVerificationEntry] = {}
+    for k, v in entries_raw.items():
+        out[str(k)] = PaginationVerificationEntry.model_validate(v)
+    return out
+
+
 class PublicTestEvidence(BaseModel):
     """Sanitized 4-stage chain test evidence bound to a specific SourceSpec digest."""
 
@@ -151,6 +247,33 @@ class PublicTestEvidence(BaseModel):
     assertionTypes: list[str] = Field(default_factory=list, max_length=20)
     samplesFingerprint: str
     specSha256: str
+    paginationEvidence: PublicPaginationEvidence | None = None
+    searchRequestMethod: Literal["GET", "POST"] | None = None
+    searchRequestBodySha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    searchObservedRedirects: list[dict[str, Any]] | None = None
+
+    @field_validator("searchRequestBodySha256", mode="before")
+    @classmethod
+    def _normalize_search_body_sha(cls, v: Any) -> Any:
+        if isinstance(v, str):
+            return v.strip().lower()
+        return v
+
+    @field_validator("searchObservedRedirects")
+    @classmethod
+    def _validate_search_observed_redirects(cls, v: list[dict[str, Any]] | None) -> list[dict[str, Any]] | None:
+        if v is None:
+            return None
+        return normalize_observed_redirects(v, strict_origin_only=True)
+
+    @model_serializer(mode="wrap")
+    def _serialize_model(self, handler: Any) -> dict[str, Any]:
+        data = handler(self)
+        if isinstance(data, dict):
+            for opt_key in ("searchRequestMethod", "searchRequestBodySha256", "searchObservedRedirects"):
+                if data.get(opt_key) is None:
+                    data.pop(opt_key, None)
+        return data
 
     @field_validator("verifiedAt")
     @classmethod
@@ -570,9 +693,150 @@ class CommunityBuildResult(BaseModel):
     files: list[CommunityBuildArtifactInfo] = Field(default_factory=list)
 
 
+_CREDENTIAL_EXACT_NAMES: frozenset[str] = frozenset(
+    {
+        "password",
+        "passwd",
+        "pwd",
+        "passcode",
+        "pass",
+        "secret",
+        "token",
+        "cookie",
+        "cookies",
+        "authorization",
+        "auth",
+        "apikey",
+        "api_key",
+        "access_key",
+        "secret_key",
+        "private_key",
+        "session",
+        "sessionid",
+        "session_id",
+        "sid",
+        "csrf",
+        "xsrf",
+        "credential",
+        "credentials",
+        "bearer",
+        "jwt",
+        "pin",
+    }
+)
+_CREDENTIAL_SENSITIVE_TOKENS: frozenset[str] = frozenset(
+    {
+        "password",
+        "passwd",
+        "pwd",
+        "passcode",
+        "secret",
+        "token",
+        "cookie",
+        "cookies",
+        "authorization",
+        "apikey",
+        "credential",
+        "credentials",
+        "bearer",
+        "jwt",
+        "csrf",
+        "xsrf",
+        "sessionid",
+    }
+)
+_CREDENTIAL_TOKEN_PAIRS: tuple[tuple[str, str], ...] = (
+    ("api", "key"),
+    ("access", "key"),
+    ("secret", "key"),
+    ("private", "key"),
+    ("session", "id"),
+    ("auth", "key"),
+    ("user", "pass"),
+    ("login", "pass"),
+)
+_CAMEL_BOUNDARY_1_RE = re.compile(r"([a-z0-9])([A-Z])")
+_CAMEL_BOUNDARY_2_RE = re.compile(r"([A-Z]+)([A-Z][a-z])")
+_TOKEN_SPLIT_RE = re.compile(r"[-_.\s\[\]'\"]+")
+
+
+def is_credential_form_field_name(name: str) -> bool:
+    """Return True if a POST form field name is an explicit credential/auth/session field."""
+    clean = name.strip()
+    if not clean:
+        return False
+    low = clean.lower()
+    if low in _CREDENTIAL_EXACT_NAMES:
+        return True
+    raw_segments = [seg.lower() for seg in _TOKEN_SPLIT_RE.split(clean) if seg]
+    if not raw_segments:
+        return False
+    non_index_segments = [seg for seg in raw_segments if not seg.isdigit()]
+    if len(non_index_segments) == 1 and non_index_segments[0] in _CREDENTIAL_EXACT_NAMES:
+        return True
+    spaced = _CAMEL_BOUNDARY_2_RE.sub(r"\1 \2", _CAMEL_BOUNDARY_1_RE.sub(r"\1 \2", clean))
+    tokens = [t.lower() for t in _TOKEN_SPLIT_RE.split(spaced) if t]
+    token_set = set(tokens) | set(raw_segments)
+    if token_set & _CREDENTIAL_SENSITIVE_TOKENS:
+        return True
+    for left, right in _CREDENTIAL_TOKEN_PAIRS:
+        if left in token_set and right in token_set:
+            return True
+    return False
+
+
+def scan_credential_form_fields(spec_payload: Any) -> list[Diagnostic]:
+    """Detect credential-like POST form field names in a SourceSpec without ever echoing field values."""
+    if isinstance(spec_payload, SourceSpec):
+        payload: Any = spec_payload.model_dump(mode="json", exclude_none=True)
+    else:
+        payload = spec_payload
+    if not isinstance(payload, dict):
+        return []
+    search_block = payload.get("search")
+    if not isinstance(search_block, dict):
+        return []
+    form_fields = search_block.get("formFields")
+    if not isinstance(form_fields, list):
+        return []
+    diagnostics: list[Diagnostic] = []
+    for idx, item in enumerate(form_fields):
+        if not isinstance(item, dict):
+            continue
+        raw_name = item.get("name")
+        if not isinstance(raw_name, str):
+            continue
+        field_name = raw_name.strip()
+        if is_credential_form_field_name(field_name):
+            diagnostics.append(
+                Diagnostic(
+                    severity="error",
+                    category="semantic",
+                    code="COMMUNITY_CREDENTIAL_FORM_FIELD_FORBIDDEN",
+                    message=(
+                        f"Public community submission forbids credential-like POST form field "
+                        f"'{field_name}' (value omitted). Keep credentialed sources private locally."
+                    ),
+                    fieldPath=f"search.formFields[{idx}].name",
+                )
+            )
+    return diagnostics
+
+
 def scan_forbidden_public_content(obj: Any, *, file_path: str, prefix: str = "") -> list[CommunityDiagnostic]:
-    """Scan all string fields in a public submission object for secrets, paths, cookies, or HTML."""
+    """Scan all string fields in a public submission object for secrets, paths, cookies, HTML, or credential form fields."""
     diagnostics: list[CommunityDiagnostic] = []
+    if prefix == "" and isinstance(obj, dict):
+        for cred_diag in scan_credential_form_fields(obj):
+            diagnostics.append(
+                CommunityDiagnostic(
+                    severity="error",
+                    code=cred_diag.code,
+                    message=cred_diag.message,
+                    filePath=file_path,
+                    fieldPath=cred_diag.fieldPath,
+                )
+            )
     if isinstance(obj, dict):
         for key in sorted(obj.keys()):
             child_path = f"{prefix}.{key}" if prefix else str(key)
@@ -620,6 +884,10 @@ def validate_submission_pair(
     manifest_path: str,
     source_path: str,
     adapter_registry: AdapterRegistry | None = None,
+    content_samples: list[Any] | None = None,
+    toc_sample: Any | None = None,
+    verification_entry: PaginationVerificationEntry | None = None,
+    require_paginated_replay_samples: bool = False,
 ) -> tuple[SubmissionManifest | None, SourceSpec | None, list[CommunityDiagnostic]]:
     """Validate one (manifest.json, source.json) pair with exact filePath and fieldPath diagnostics."""
     from adapters.base import build_default_registry
@@ -643,9 +911,12 @@ def validate_submission_pair(
             spec = SourceSpec.model_validate(source_raw)
         except ValidationError as exc:
             spec = None
+            extra_paths: set[str] = set()
+            has_other_errors = False
             for err in exc.errors():
                 field_path = ".".join(str(p) for p in err.get("loc", ())) or "$"
                 if err.get("type") == "extra_forbidden":
+                    extra_paths.add(field_path)
                     diagnostics.append(
                         CommunityDiagnostic(
                             severity="error",
@@ -656,29 +927,21 @@ def validate_submission_pair(
                         )
                     )
                 else:
-                    src_val = validate_source({**source_raw})
-                    matched = [d for d in src_val.diagnostics if d.fieldPath == field_path]
-                    if matched:
-                        for d in matched:
-                            diagnostics.append(
-                                CommunityDiagnostic(
-                                    severity="error",
-                                    code=d.code,
-                                    message=d.message,
-                                    filePath=source_path,
-                                    fieldPath=d.fieldPath,
-                                )
-                            )
-                    else:
-                        diagnostics.append(
-                            CommunityDiagnostic(
-                                severity="error",
-                                code="INVALID_SOURCE_SPEC",
-                                message=str(err.get("msg", "Invalid SourceSpec.")),
-                                filePath=source_path,
-                                fieldPath=field_path,
-                            )
+                    has_other_errors = True
+            if has_other_errors:
+                src_val = validate_source({**source_raw})
+                for d in src_val.diagnostics:
+                    if d.fieldPath in extra_paths and d.code == "SCHEMA_VALIDATION_ERROR":
+                        continue
+                    diagnostics.append(
+                        CommunityDiagnostic(
+                            severity="error",
+                            code=d.code,
+                            message=d.message,
+                            filePath=source_path,
+                            fieldPath=d.fieldPath,
                         )
+                    )
         diagnostics.extend(scan_forbidden_public_content(source_raw, file_path=source_path))
 
     if not isinstance(manifest_raw, dict):
@@ -770,6 +1033,204 @@ def validate_submission_pair(
             )
         )
 
+    resolved_content_samples: list[Any] | None = list(content_samples) if content_samples is not None else None
+    resolved_toc_sample: Any | None = toc_sample
+    legado_declared = any(t.adapterId == "legado-3" for t in manifest.targets)
+
+    if spec.content.pagination is not None:
+        pg_ev = manifest.testEvidence.paginationEvidence
+        if pg_ev is None:
+            diagnostics.append(
+                CommunityDiagnostic(
+                    severity="error",
+                    code="MISSING_PAGINATION_EVIDENCE",
+                    message=(
+                        "Paginated submission must include sanitized testEvidence.paginationEvidence "
+                        "(verificationScope, stopReason, pageCount, contentSampleSha256, pages)."
+                    ),
+                    filePath=manifest_path,
+                    fieldPath="testEvidence.paginationEvidence",
+                )
+            )
+        else:
+            merged_pages = [p for p in pg_ev.pages if p.status == "merged"]
+            expected_cont_refs = [p for p in merged_pages if p.pageIndex >= 2]
+            if (
+                pg_ev.verificationScope != "FULL_CHAPTER_VERIFIED"
+                or pg_ev.contentSampleSha256 != manifest.testEvidence.stages["content"].sampleSha256
+                or any(p.status == "failed" for p in pg_ev.pages)
+                or len(merged_pages) != pg_ev.pageCount
+                or expected_cont_refs != pg_ev.continuationPageRefs
+            ):
+                diagnostics.append(
+                    CommunityDiagnostic(
+                        severity="error",
+                        code="INVALID_PAGINATION_EVIDENCE",
+                        message=(
+                            "testEvidence.paginationEvidence must prove FULL_CHAPTER_VERIFIED with matching "
+                            "contentSampleSha256, consistent merged pageCount, ordered continuationPageRefs, and zero failed pages."
+                        ),
+                        filePath=manifest_path,
+                        fieldPath="testEvidence.paginationEvidence",
+                    )
+                )
+
+        if verification_entry is not None and pg_ev is not None:
+            def _to_sample(stage_name: StageName, item: PaginationVerificationPageSample) -> PageSample:
+                raw_bytes = item.html.encode("utf-8")
+                return PageSample(
+                    pageUrl=item.pageUrl,
+                    requestedUrl=item.requestedUrl,
+                    stage=stage_name,
+                    inputKind="memory",
+                    html=item.html,
+                    sha256=_sha256_bytes(raw_bytes),
+                    byteSize=len(raw_bytes),
+                )
+
+            ev_toc = _to_sample("toc", verification_entry.toc)
+            ev_content = _to_sample("content", verification_entry.content)
+            ev_conts = [_to_sample("content", item) for item in verification_entry.continuations]
+
+            digest_ok = True
+            if ev_toc.sha256 != manifest.testEvidence.stages["toc"].sampleSha256:
+                digest_ok = False
+                diagnostics.append(
+                    CommunityDiagnostic(
+                        severity="error",
+                        code="PAGINATION_SAMPLE_DIGEST_MISMATCH",
+                        message="External verification TOC sample SHA-256 does not match manifest.testEvidence.stages.toc.sampleSha256.",
+                        filePath=manifest_path,
+                        fieldPath="testEvidence.stages.toc.sampleSha256",
+                    )
+                )
+            if ev_content.sha256 != manifest.testEvidence.stages["content"].sampleSha256:
+                digest_ok = False
+                diagnostics.append(
+                    CommunityDiagnostic(
+                        severity="error",
+                        code="PAGINATION_SAMPLE_DIGEST_MISMATCH",
+                        message="External verification content page 1 SHA-256 does not match manifest.testEvidence.stages.content.sampleSha256.",
+                        filePath=manifest_path,
+                        fieldPath="testEvidence.stages.content.sampleSha256",
+                    )
+                )
+            expected_cont_shas = [c.sha256 for c in pg_ev.continuationPageRefs]
+            actual_cont_shas = [c.sha256 for c in ev_conts[: len(expected_cont_shas)]]
+            if len(ev_conts) < len(expected_cont_shas) or actual_cont_shas != expected_cont_shas:
+                digest_ok = False
+                diagnostics.append(
+                    CommunityDiagnostic(
+                        severity="error",
+                        code="PAGINATION_SAMPLE_DIGEST_MISMATCH",
+                        message="External verification continuation samples do not match ordered testEvidence.paginationEvidence.continuationPageRefs digests.",
+                        filePath=manifest_path,
+                        fieldPath="testEvidence.paginationEvidence.continuationPageRefs",
+                    )
+                )
+
+            if digest_ok:
+                ev_stops = extract_toc_stop_urls(spec, ev_toc, current_content_url=ev_content.pageUrl)
+                replayed = test_stage(
+                    spec,
+                    "content",
+                    ev_content,
+                    continuation_samples=ev_conts,
+                    stop_urls=ev_stops,
+                )
+                expected_pages: list[PublicPaginationPageEvidence] = []
+                if replayed.pagination is not None:
+                    for tr in replayed.pagination.pages:
+                        sha_val = tr.sha256 or (ev_content.sha256 if tr.pageIndex == 1 else None)
+                        size_val = tr.byteSize or (ev_content.byteSize if tr.pageIndex == 1 else None)
+                        expected_pages.append(
+                            PublicPaginationPageEvidence(
+                                pageIndex=tr.pageIndex,
+                                sha256=sha_val,
+                                byteSize=size_val,
+                                status=tr.status,  # type: ignore[arg-type]
+                                stopReason=tr.stopReason,
+                                redirected=bool(
+                                    tr.requestedUrl
+                                    and _normalize_url_for_compare(tr.requestedUrl)
+                                    != _normalize_url_for_compare(tr.pageUrl)
+                                ),
+                            )
+                        )
+                if (
+                    not replayed.ok
+                    or replayed.pagination is None
+                    or replayed.pagination.verificationScope != pg_ev.verificationScope
+                    or replayed.pagination.stopReason != pg_ev.stopReason
+                    or replayed.pagination.pagesMerged != pg_ev.pageCount
+                    or expected_pages != pg_ev.pages
+                ):
+                    diagnostics.append(
+                        CommunityDiagnostic(
+                            severity="error",
+                            code="PAGINATION_REPLAY_FAILED",
+                            message=(
+                                "Offline pagination replay using --verification-samples did not reproduce "
+                                f"manifest testEvidence.paginationEvidence ({pg_ev.verificationScope}, {pg_ev.stopReason}, pages={pg_ev.pageCount})."
+                            ),
+                            filePath=manifest_path,
+                            fieldPath="testEvidence.paginationEvidence",
+                        )
+                    )
+                resolved_toc_sample = ev_toc
+                resolved_content_samples = [ev_content, *ev_conts]
+
+        if legado_declared and (resolved_content_samples is None or resolved_toc_sample is None):
+            if pg_ev is not None and any(
+                tr_pg.status == "stopped"
+                and tr_pg.stopReason == "NEXT_CHAPTER_BOUNDARY"
+                and tr_pg.redirected
+                for tr_pg in pg_ev.pages
+            ):
+                diagnostics.append(
+                    CommunityDiagnostic(
+                        severity="error",
+                        code="ADAPTER_LEGADO_REDIRECT_BOUNDARY_UNSUPPORTED",
+                        message=(
+                            "paginationEvidence shows a redirected nextPageUrl stopping at TOC next-chapter boundary; "
+                            "Legado 3.26101819 cannot reproduce post-redirect boundary stops."
+                        ),
+                        filePath=source_path,
+                        fieldPath="content.pagination.nextPageUrl",
+                    )
+                )
+            if require_paginated_replay_samples:
+                diagnostics.append(
+                    CommunityDiagnostic(
+                        severity="error",
+                        code="PAGINATION_REPLAY_EVIDENCE_REQUIRED",
+                        message=(
+                            "Paginated submission targeting 'legado-3' requires external --verification-samples "
+                            "during offline validation/build to verify single-branch multi-match and redirect boundaries."
+                        ),
+                        filePath=manifest_path,
+                        fieldPath="testEvidence.paginationEvidence",
+                    )
+                )
+
+    if spec.search.method == "POST":
+        if (
+            manifest.testEvidence.searchRequestMethod != "POST"
+            or not manifest.testEvidence.searchRequestBodySha256
+        ):
+            diagnostics.append(
+                CommunityDiagnostic(
+                    severity="error",
+                    code="COMMUNITY_POST_REQUEST_EVIDENCE_REQUIRED",
+                    message=(
+                        "POST search submission must include manifest.testEvidence.searchRequestMethod='POST' "
+                        "and searchRequestBodySha256 from verified 4-stage POST execution."
+                    ),
+                    filePath=manifest_path,
+                    fieldPath="search.formFields",
+                )
+            )
+
     seen_targets: set[tuple[str, str]] = set()
     for idx, target in enumerate(manifest.targets):
         t_key = (target.adapterId, target.targetVersion)
@@ -812,7 +1273,24 @@ def validate_submission_pair(
             )
             continue
 
-        check_res = adapter.check(spec, target.targetVersion)
+        if target.adapterId == "legado-3" and (resolved_content_samples is not None or resolved_toc_sample is not None):
+            check_res = adapter.check(
+                spec,
+                target.targetVersion,
+                content_samples=resolved_content_samples,
+                toc_sample=resolved_toc_sample,
+            )  # type: ignore[call-arg]
+        elif (
+            target.adapterId == "code-novel-reader"
+            and "search_observed_redirects" in inspect.signature(adapter.check).parameters
+        ):
+            check_res = adapter.check(
+                spec,
+                target.targetVersion,
+                search_observed_redirects=manifest.testEvidence.searchObservedRedirects,
+            )  # type: ignore[call-arg]
+        else:
+            check_res = adapter.check(spec, target.targetVersion)
         if not check_res.ok:
             for d in check_res.diagnostics:
                 if d.severity == "error":
@@ -1137,12 +1615,39 @@ def validate_community_directory(
     candidate_state_path: Path | None = None,
     baseline_index_path: Path | None = None,
     allow_empty_baseline: bool = False,
+    verification_samples_path: Path | None = None,
     adapter_registry: AdapterRegistry | None = None,
 ) -> CommunityValidationReport:
     """Validate all submissions, directory conventions, uniqueness, and version monotonicity offline."""
     from adapters.base import build_default_registry
 
     diagnostics: list[CommunityDiagnostic] = []
+    verification_samples_map: dict[str, PaginationVerificationEntry] = {}
+    if verification_samples_path is not None:
+        if not verification_samples_path.is_file():
+            diagnostics.append(
+                CommunityDiagnostic(
+                    severity="error",
+                    code="VERIFICATION_SAMPLES_NOT_FOUND",
+                    message=f"Verification samples file '{verification_samples_path}' was not found.",
+                    filePath=str(verification_samples_path),
+                    fieldPath="$",
+                )
+            )
+        else:
+            try:
+                verification_samples_map = load_verification_samples_map(verification_samples_path)
+            except Exception as exc:
+                diagnostics.append(
+                    CommunityDiagnostic(
+                        severity="error",
+                        code="INVALID_VERIFICATION_SAMPLES",
+                        message=f"Verification samples file '{verification_samples_path}' is invalid: {exc}",
+                        filePath=str(verification_samples_path),
+                        fieldPath="$",
+                    )
+                )
+
     root = community_dir.resolve()
     submissions_dir = root / "submissions"
     if not submissions_dir.is_dir():
@@ -1361,12 +1866,16 @@ def validate_community_directory(
             if m_err is not None or s_err is not None:
                 continue
 
+            rev_key = f"{entry_dir.name}/r{rev_match.group(1)}" if rev_match else entry_dir.name
+            ver_entry = verification_samples_map.get(rev_key) or verification_samples_map.get(entry_dir.name)
             manifest, spec, pair_diags = validate_submission_pair(
                 manifest_raw,
                 source_raw,
                 manifest_path=rel_manifest,
                 source_path=rel_source,
                 adapter_registry=registry,
+                verification_entry=ver_entry,
+                require_paginated_replay_samples=True,
             )
             diagnostics.extend(pair_diags)
             if manifest is None or spec is None:
@@ -1737,6 +2246,7 @@ def build_community_catalog(
     candidate_state_path: Path | None = None,
     baseline_index_path: Path | None = None,
     allow_empty_baseline: bool = False,
+    verification_samples_path: Path | None = None,
     write_state_path: Path | None = None,
     sync_web_public_dir: Path | None = None,
     adapter_registry: AdapterRegistry | None = None,
@@ -1751,11 +2261,17 @@ def build_community_catalog(
         candidate_state_path=candidate_state_path,
         baseline_index_path=baseline_index_path,
         allow_empty_baseline=allow_empty_baseline,
+        verification_samples_path=verification_samples_path,
         adapter_registry=registry,
     )
     if not report.ok:
         summary = "; ".join(f"{d.filePath}:{d.fieldPath} [{d.code}] {d.message}" for d in report.diagnostics)
         raise ValueError(f"Community validation failed: {summary}")
+    ver_samples_map: dict[str, PaginationVerificationEntry] = (
+        load_verification_samples_map(verification_samples_path)
+        if verification_samples_path is not None and verification_samples_path.is_file()
+        else {}
+    )
 
     out_root = (output_dir or community_dir).resolve()
     out_root.mkdir(parents=True, exist_ok=True)
@@ -1834,11 +2350,61 @@ def build_community_catalog(
         import_bundle_ref = CommunityFileRef(path=pkg_rel, sha256=pkg_info.sha256, byteSize=pkg_info.byteSize)
 
         target_artifacts: list[CommunityTargetArtifact] = []
+        v_ent = ver_samples_map.get(f"{entry_id}/r{latest.manifest.revision}") or ver_samples_map.get(entry_id)
         for target in sorted(latest.manifest.targets, key=lambda t: (t.adapterId, t.targetVersion)):
             adapter = registry.get(target.adapterId)
             assert adapter is not None
             try:
-                exported = adapter.export(latest.spec, target.targetVersion)
+                if target.adapterId == "legado-3" and latest.spec.content.pagination is not None and v_ent is not None:
+                    ev_toc = PageSample(
+                        pageUrl=v_ent.toc.pageUrl,
+                        requestedUrl=v_ent.toc.requestedUrl,
+                        stage="toc",
+                        inputKind="memory",
+                        html=v_ent.toc.html,
+                        sha256=_sha256_bytes(v_ent.toc.html.encode("utf-8")),
+                        byteSize=len(v_ent.toc.html.encode("utf-8")),
+                    )
+                    ev_c_samples = [
+                        PageSample(
+                            pageUrl=v_ent.content.pageUrl,
+                            requestedUrl=v_ent.content.requestedUrl,
+                            stage="content",
+                            inputKind="memory",
+                            html=v_ent.content.html,
+                            sha256=_sha256_bytes(v_ent.content.html.encode("utf-8")),
+                            byteSize=len(v_ent.content.html.encode("utf-8")),
+                        ),
+                        *[
+                            PageSample(
+                                pageUrl=item.pageUrl,
+                                requestedUrl=item.requestedUrl,
+                                stage="content",
+                                inputKind="memory",
+                                html=item.html,
+                                sha256=_sha256_bytes(item.html.encode("utf-8")),
+                                byteSize=len(item.html.encode("utf-8")),
+                            )
+                            for item in v_ent.continuations
+                        ],
+                    ]
+                    exported = adapter.export(
+                        latest.spec,
+                        target.targetVersion,
+                        content_samples=ev_c_samples,
+                        toc_sample=ev_toc,
+                    )  # type: ignore[call-arg]
+                elif (
+                    target.adapterId == "code-novel-reader"
+                    and "search_observed_redirects" in inspect.signature(adapter.export).parameters
+                ):
+                    exported = adapter.export(
+                        latest.spec,
+                        target.targetVersion,
+                        search_observed_redirects=latest.manifest.testEvidence.searchObservedRedirects,
+                    )  # type: ignore[call-arg]
+                else:
+                    exported = adapter.export(latest.spec, target.targetVersion)
             except AdapterExportError as exc:
                 raise ValueError(f"Export failed for '{entry_id}' ({target.adapterId}): {exc}") from exc
 

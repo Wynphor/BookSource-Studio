@@ -6,9 +6,10 @@ import json
 import shutil
 import zipfile
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 import pytest
-from playwright.async_api import async_playwright
+from playwright.async_api import async_playwright, expect
 
 from core.community import build_community_catalog, validate_community_directory
 from local_engine.config import EngineConfig
@@ -22,6 +23,25 @@ from tests.helpers import (
     run_static_server,
     run_uvicorn_server,
 )
+
+
+@pytest.mark.asyncio
+async def test_public_legado_import_link_preserves_pages_subpath(tmp_path: Path) -> None:
+    with run_static_server(WEB_SUBPATH_DIST_DIR, mount_prefix="/booksource-studio", tls_cert_dir=tmp_path) as base_url:
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(channel="chrome", headless=True)
+            try:
+                page = await browser.new_page(ignore_https_errors=True)
+                await page.goto(f"{base_url}/#/community")
+                entry = page.locator('[data-entry-id="fixture-novel-site"]')
+                await entry.get_by_text("网络导入与一键导入", exact=True).click()
+                await entry.get_by_test_id("legado-verify-published-url").click()
+                url = f"{base_url}/community/downloads/fixture-novel-site/r1/legado-3-3.26101819.json"
+                await expect(entry.get_by_test_id("legado-network-url")).to_have_value(url)
+                href = await entry.get_by_test_id("legado-one-click-import").get_attribute("href")
+                assert parse_qs(urlparse(href or "").query)["src"] == [url]
+            finally:
+                await browser.close()
 
 
 @pytest.mark.asyncio
@@ -154,9 +174,11 @@ async def test_p4_04_same_origin_import_v2_conflict_and_submission_package_e2e(t
 
                 await page.fill('[data-testid="community-import-project-name"]', "E2E 导入同页项目")
                 await page.click('[data-testid="confirm-community-import-btn"]')
+                await page.get_by_test_id("toggle-workbench-view").click()
+                await page.get_by_test_id("sample-mode-select").select_option("manual")
                 await page.wait_for_selector('[data-testid="active-project-workspace"]')
 
-                assert await page.text_content('[data-testid="project-verification-status"]') == "UNTESTED (待验证)"
+                assert await page.text_content('[data-testid="project-verification-status"]') == "待联测"
                 origin_badge = await page.text_content('[data-testid="project-community-origin-badge"]')
                 assert origin_badge and "fixture-novel-same-page" in origin_badge and "r1" in origin_badge
 
@@ -188,6 +210,7 @@ async def test_p4_04_same_origin_import_v2_conflict_and_submission_package_e2e(t
                 assert v1_opt_val
                 await page.select_option('[data-testid="chain-target-select"]', v1_opt_val)
                 await page.fill('[data-testid="chain-expected-title-input"]', "轨道回声")
+                await page.get_by_test_id("chain-keyword-input").fill("星海")
                 await page.click('[data-testid="run-chain-test-btn"]')
                 await page.wait_for_selector('[data-testid="latest-test-run-box"]')
                 assert await page.text_content('[data-testid="latest-test-run-ok"]') == "四段通过"
@@ -222,7 +245,7 @@ async def test_p4_04_same_origin_import_v2_conflict_and_submission_package_e2e(t
                 await page.click('[data-testid="save-draft-btn"]')
                 await page.wait_for_selector('[data-testid="draft-save-notice"]')
                 await page.wait_for_function(
-                    """() => document.querySelector('[data-testid="project-verification-status"]')?.textContent?.includes('STALE')"""
+                    """() => document.querySelector('[data-testid="project-verification-status"]')?.textContent?.includes('需要重新联测')"""
                 )
 
                 seed_r2 = tmp_path / "seed-r2"
@@ -246,7 +269,7 @@ async def test_p4_04_same_origin_import_v2_conflict_and_submission_package_e2e(t
                 await page.wait_for_function(
                     """() => document.querySelector('[data-testid="project-community-origin-badge"]')?.textContent?.includes('r2')"""
                 )
-                assert await page.text_content('[data-testid="project-verification-status"]') == "UNTESTED (待验证)"
+                assert await page.text_content('[data-testid="project-verification-status"]') == "待联测"
 
                 # Switch back to original E2E v1 project and confirm draft, v1, samples & test history remain intact!
                 proj_btns = await page.query_selector_all('[data-testid^="select-project-btn-"]')
@@ -313,6 +336,8 @@ async def test_p4_04_static_pages_download_to_local_workbench_file_import_e2e(tm
                 await page.wait_for_selector('[data-testid="confirm-community-import-btn"]')
                 await page.fill('[data-testid="community-import-project-name"]', "本机原 r1 项目")
                 await page.click('[data-testid="confirm-community-import-btn"]')
+                await page.get_by_test_id("toggle-workbench-view").click()
+                await page.get_by_test_id("sample-mode-select").select_option("manual")
                 await page.wait_for_selector('[data-testid="active-project-workspace"]')
 
                 await page.click('[data-testid="save-version-btn"]')
@@ -338,7 +363,7 @@ async def test_p4_04_static_pages_download_to_local_workbench_file_import_e2e(tm
                 corrupted_r2_path.write_text(json.dumps(corrupted_obj, ensure_ascii=False), encoding="utf-8")
 
                 # 3. Return to local workbench and import the downloaded r2 bundle via explicit file selector
-                await page.goto(f"{local_url}/#/workbench", wait_until="networkidle")
+                await page.goto(f"{local_url}/#/workbench?view=all", wait_until="networkidle")
                 await page.wait_for_selector('[data-testid="workbench-file-import-panel"]')
 
                 await page.set_input_files('[data-testid="workbench-import-file-input"]', str(corrupted_r2_path))
@@ -359,7 +384,7 @@ async def test_p4_04_static_pages_download_to_local_workbench_file_import_e2e(tm
                 await page.wait_for_function(
                     """() => document.querySelector('[data-testid="project-community-origin-badge"]')?.textContent?.includes('r2')"""
                 )
-                assert await page.text_content('[data-testid="project-verification-status"]') == "UNTESTED (待验证)"
+                assert await page.text_content('[data-testid="project-verification-status"]') == "待联测"
 
                 # 4. Verify original r1 project's draft & v1 history remain untouched
                 proj_btns = await page.query_selector_all('[data-testid^="select-project-btn-"]')

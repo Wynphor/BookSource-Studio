@@ -74,7 +74,7 @@ async def test_p2_05_workbench_debug_jobs_reload_resume_cancel_and_dual_export(t
                 try:
                     ctx = await browser.new_context(accept_downloads=True)
                     page = await ctx.new_page()
-                    await page.goto(f"http://127.0.0.1:{port}/#/workbench", wait_until="networkidle")
+                    await page.goto(f"http://127.0.0.1:{port}/#/workbench?view=all", wait_until="networkidle")
                     await page.wait_for_selector('[data-testid="capabilities-box"]')
 
                     # Create project
@@ -320,7 +320,7 @@ async def test_p2_05_job_monitor_selection_race_and_cancel_isolation(tmp_path: P
                 try:
                     ctx = await browser.new_context()
                     page = await ctx.new_page()
-                    await page.goto(f"http://127.0.0.1:{port}/#/workbench", wait_until="networkidle")
+                    await page.goto(f"http://127.0.0.1:{port}/#/workbench?view=all", wait_until="networkidle")
                     await page.wait_for_selector('[data-testid="capabilities-box"]')
 
                     await page.fill('[data-testid="new-project-name-input"]', "任务竞态回归站")

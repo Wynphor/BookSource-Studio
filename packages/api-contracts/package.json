@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "generate": "openapi-typescript openapi.json -o src/generated/openapi.d.ts"
+    "generate": "openapi-typescript openapi.json -o src/generated/openapi.d.ts",
+    "generate:cloud": "openapi-typescript cloud-openapi.json -o src/generated/cloud-openapi.d.ts"
   },
   "devDependencies": {
     "openapi-typescript": "^7.5.2"

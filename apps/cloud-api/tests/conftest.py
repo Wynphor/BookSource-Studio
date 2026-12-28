@@ -28,6 +28,7 @@ from cloud_api.db.session import create_pg_engine, run_cloud_migrations  # noqa:
 
 CLOUD_TEST_TABLES_TRUNCATE = """
 TRUNCATE TABLE
+    cloud_storage_cleanup_tasks,
     cloud_import_uploads,
     exports,
     test_results,

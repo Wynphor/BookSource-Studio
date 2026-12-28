@@ -13,7 +13,7 @@
       <label>
         失败触发来源：
         <select v-model="triggerKind" data-testid="repair-trigger-kind-select" style="width: 100%" @change="onManualTriggerKindChange">
-          <option value="chain_test">失败的四段联测</option>
+          <option value="chain_test">失败的联测（四段 / 三段）</option>
           <option value="stage_debug">失败的单段调试</option>
         </select>
       </label>
@@ -92,14 +92,22 @@
 
     <div v-if="payloadPreview" class="card" style="margin-top: 8px;" data-testid="repair-payload-preview-box">
       <div>
-        配置状态：<strong>{{ payloadPreview.configured ? '已就绪' : '未配置该任务绑定或 Provider 未启用' }}</strong> ·
+        配置状态：<strong>{{ payloadPreview.configured ? '已就绪' : '未配置该任务绑定、缺少凭据或 Provider 未启用' }}</strong>
+        <span v-if="payloadPreview.configIssueCode" style="color: #b91c1c;" data-testid="repair-preview-config-issue">
+          [{{ payloadPreview.configIssueCode }}]
+        </span> ·
         任务：<code>{{ payloadPreview.task }}</code> ·
-        Provider：<code>{{ payloadPreview.providerId || '无' }}</code> ·
+        Provider：<code>{{ payloadPreview.providerId || '无' }}</code>
+        <span v-if="payloadPreview.providerKind">(<code data-testid="repair-payload-provider-kind">{{ payloadPreview.providerKind }}</code>)</span> ·
         端点：<code data-testid="repair-payload-endpoint">{{ payloadPreview.providerEndpoint || '无' }}</code> ·
         目标模型：<code data-testid="repair-payload-model">{{ payloadPreview.model || '无' }}</code>
       </div>
       <div>
         基准 revision：<code>{{ payloadPreview.projectRevision }}</code> ·
+        联测模式：<code data-testid="repair-preview-chain-mode">{{ payloadPreview.chainMode === 'book_url' ? 'book_url (三段·搜索未验证)' : 'full_chain (四段)' }}</code>
+        <template v-if="payloadPreview.entryBookUrl">
+          · 入口书籍：<code>{{ payloadPreview.entryBookUrl }}</code>
+        </template> ·
         基准目标：<code data-testid="repair-payload-base-target">{{ payloadPreview.baseVersionNumber ? `正式版本 v${payloadPreview.baseVersionNumber}` : payloadPreview.baseVersionId ? payloadPreview.baseVersionId.slice(0, 8) : '当前草稿 (draft)' }}</code> ·
         受影响阶段：<code>{{ (payloadPreview.affectedStages ?? []).join(', ') }}</code> ·
         估算 Prompt Tokens：<code>{{ payloadPreview.estimatedPromptTokens }}</code> ·
@@ -107,7 +115,12 @@
       </div>
 
       <div style="margin-top: 4px;" data-testid="repair-preview-assertions">
-        实际采用检索词：<code>{{ payloadPreview.keyword }}</code> ·
+        <template v-if="payloadPreview.chainMode === 'book_url'">
+          搜索状态：<code>UNVERIFIED</code>（按详情 → 目录 → 正文三段范围审查与复测） ·
+        </template>
+        <template v-else>
+          实际采用检索词：<code>{{ payloadPreview.keyword }}</code> ·
+        </template>
         实际采用断言：
         <code v-if="payloadPreview.assertions">{{ JSON.stringify(payloadPreview.assertions) }}</code>
         <span v-else>默认结构与非空字段断言（无额外内容断言）</span>
@@ -311,8 +324,15 @@
             <strong>{{ sr.ok ? '通过' : '失败' }}</strong> · 命中 {{ sr.matchCount }} 项
           </div>
           <div v-if="rep.retestReport.chainRegression">
-            四段回归：<strong>{{ rep.retestReport.chainRegression.ok ? '四段通过' : '失败' }}</strong> ·
-            搜索词：<code>{{ rep.retestReport.chainRegression.keyword }}</code> ·
+            <template v-if="rep.retestReport.chainRegression.chainMode === 'book_url'">
+              三段回归（书籍链接）：<strong>{{ rep.retestReport.chainRegression.ok ? '三段通过（搜索未验证）' : '失败' }}</strong> ·
+              入口书籍：<code>{{ rep.retestReport.chainRegression.entryBookUrl || rep.entryBookUrl || '未知' }}</code> ·
+              搜索状态：<code>UNVERIFIED</code> ·
+            </template>
+            <template v-else>
+              四段回归：<strong>{{ rep.retestReport.chainRegression.ok ? '四段通过' : '失败' }}</strong> ·
+              搜索词：<code>{{ rep.retestReport.chainRegression.keyword }}</code> ·
+            </template>
             耗时 {{ rep.retestReport.chainRegression.durationMs }} ms
             <div style="font-size: 0.9em;" data-testid="repair-retest-assertions">
               复测断言：

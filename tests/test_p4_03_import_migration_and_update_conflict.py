@@ -11,7 +11,7 @@ import httpx
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import inspect, select
+from sqlalchemy import inspect, select, text
 
 from core.community import build_community_catalog
 from local_engine.config import EngineConfig
@@ -67,7 +67,19 @@ async def test_p4_03_legacy_migrations_to_0006(tmp_path: Path) -> None:
     valid_spec = json.loads((FIXTURES_DIR / "specs" / "valid_novel_v1.json").read_text(encoding="utf-8"))
     with P3Session() as s:
         s.add(Project(id="proj-p3-mig", name="P3 Migrated", kind="novel", revision=1))
-        s.add(Website(id="site-p3-mig", project_id="proj-p3-mig", base_url="https://fixture.example.test"))
+        s.flush()
+        s.execute(
+            text(
+                "INSERT INTO websites (id, project_id, base_url, fetch_strategy, created_at) "
+                "VALUES (:id, :project_id, :base_url, :fetch_strategy, CURRENT_TIMESTAMP)"
+            ),
+            {
+                "id": "site-p3-mig",
+                "project_id": "proj-p3-mig",
+                "base_url": "https://fixture.example.test",
+                "fetch_strategy": "http",
+            },
+        )
         s.add(
             SourceModel(
                 id="src-p3-mig",

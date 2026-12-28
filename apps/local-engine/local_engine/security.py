@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import re
 import secrets
 import socket
 import time
@@ -16,6 +17,101 @@ from urllib.parse import urlparse
 from pydantic import BaseModel, ConfigDict
 
 
+_URL_TOKEN_RE = re.compile(r"(?:https?|ftp|wss?|file|data|blob|javascript):[^\s'\"<>]+", re.IGNORECASE)
+_NET_ERROR_CODE_RE = re.compile(r"\bnet::ERR_[A-Z0-9_]+\b")
+
+
+def extract_safe_net_error_code(raw_message: str | None) -> str | None:
+    """Extract only an optional Chromium net::ERR_* code from an exception string."""
+    if not raw_message:
+        return None
+    match = _NET_ERROR_CODE_RE.search(raw_message)
+    return match.group(0) if match else None
+
+
+def _strip_trailing_non_url_punct(token: str) -> tuple[str, str]:
+    """Strip trailing sentence punctuation and unmatched closing delimiters."""
+    end = len(token)
+    while end > 0:
+        ch = token[end - 1]
+        if ch in ".,;:!?":
+            end -= 1
+            continue
+        if ch == ")" and token[:end].count(")") > token[:end].count("("):
+            end -= 1
+            continue
+        if ch == "]" and token[:end].count("]") > token[:end].count("["):
+            end -= 1
+            continue
+        break
+    return token[:end], token[end:]
+
+
+def sanitize_url_for_diagnostics(raw_url: str | None) -> str | None:
+    """Strip userinfo, path, query, and fragment from URLs before returning/persisting diagnostics."""
+    if raw_url is None:
+        return None
+    candidate = raw_url.strip()
+    if not candidate:
+        return ""
+    if candidate.lower() == "about:blank":
+        return "about:blank"
+    try:
+        parsed = urlparse(candidate)
+    except ValueError:
+        return "[redacted-url]"
+
+    scheme = parsed.scheme.lower()
+    if not scheme:
+        return "[redacted-url]"
+    if scheme in ("http", "https", "ws", "wss", "ftp"):
+        try:
+            host = parsed.hostname
+            port = parsed.port
+        except ValueError:
+            netloc_part = parsed.netloc.rsplit("@", 1)[-1]
+            return f"{scheme}://{netloc_part}" if netloc_part else f"{scheme}://[invalid-host]"
+        if not host:
+            return f"{scheme}://[invalid-host]"
+        formatted_host = f"[{host}]" if ":" in host else host
+        if port is not None:
+            return f"{scheme}://{formatted_host}:{port}"
+        return f"{scheme}://{formatted_host}"
+    return f"{scheme}:[redacted]"
+
+
+def sanitize_text_urls(text: str) -> str:
+    """Replace any embedded URLs in diagnostic message text with origin-only sanitized forms."""
+    if not text:
+        return text
+
+    def _replace(match: re.Match[str]) -> str:
+        stripped, suffix = _strip_trailing_non_url_punct(match.group(0))
+        cleaned = sanitize_url_for_diagnostics(stripped) or "[redacted-url]"
+        return f"{cleaned}{suffix}"
+
+    return _URL_TOKEN_RE.sub(_replace, text)
+
+
+def sanitize_diagnostic_value(value: Any) -> Any:
+    """Recursively sanitize URLs inside structured diagnostic payloads."""
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, str):
+        stripped = value.strip()
+        lower = stripped.lower()
+        if not any(ch.isspace() for ch in stripped) and (
+            "://" in stripped or lower.startswith(("data:", "blob:", "file:", "javascript:", "about:"))
+        ):
+            return sanitize_url_for_diagnostics(stripped)
+        return sanitize_text_urls(value)
+    if isinstance(value, list):
+        return [sanitize_diagnostic_value(item) for item in value]
+    if isinstance(value, dict):
+        return {k: sanitize_diagnostic_value(v) for k, v in value.items()}
+    return sanitize_text_urls(str(value))
+
+
 class ApiErrorDetail(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -23,6 +119,10 @@ class ApiErrorDetail(BaseModel):
     message: str
     fieldPath: str | None = None
     requestId: str
+    step: str | None = None
+    category: str | None = None
+    recoveryHint: str | None = None
+    details: dict[str, Any] | None = None
 
 
 class ApiErrorEnvelope(BaseModel):
@@ -40,11 +140,20 @@ class EngineAppError(Exception):
         code: str,
         message: str,
         field_path: str | None = None,
+        *,
+        step: str | None = None,
+        category: str | None = None,
+        recovery_hint: str | None = None,
+        details: dict[str, Any] | None = None,
     ) -> None:
         self.status_code = status_code
         self.code = code
         self.message = message
         self.field_path = field_path
+        self.step = step
+        self.category = category
+        self.recovery_hint = recovery_hint
+        self.details = details
         super().__init__(message)
 
 
@@ -186,6 +295,8 @@ _NAT64_NETS = (
     ipaddress.IPv6Network("64:ff9b:1::/48"),
 )
 
+_FAKE_IP_IPV4_NET = ipaddress.IPv4Network("198.18.0.0/15")
+
 
 class TargetUrlPolicy:
     """Outbound URL and SSRF target validation policy with default-deny public IP enforcement."""
@@ -234,7 +345,7 @@ class TargetUrlPolicy:
         return ips
 
     @staticmethod
-    def _safe_parse_port(parsed: Any) -> int:
+    def _safe_parse_port(parsed: Any, *, step: str = "url_policy_check") -> int:
         scheme = parsed.scheme.lower()
         try:
             port = parsed.port
@@ -244,6 +355,9 @@ class TargetUrlPolicy:
                 "INVALID_URL_PORT",
                 f"Target URL has an invalid port: {exc}",
                 field_path="url",
+                step=step,
+                category="address_policy_rejected",
+                recovery_hint="目标 URL 端口格式无效，请检查网址或在下方改用人工粘贴/上传 HTML。",
             ) from exc
         if port is None:
             return 443 if scheme == "https" else 80
@@ -253,6 +367,9 @@ class TargetUrlPolicy:
                 "INVALID_URL_PORT",
                 f"Target URL port {port} is out of range.",
                 field_path="url",
+                step=step,
+                category="address_policy_rejected",
+                recovery_hint="目标 URL 端口超出合法范围 (1-65535)。",
             )
         return port
 
@@ -260,6 +377,61 @@ class TargetUrlPolicy:
     def _host_port_key(parsed: Any, port: int) -> str:
         host = (parsed.hostname or "").lower()
         return f"{host}:{port}"
+
+    @classmethod
+    def is_fake_ip_address(cls, ip_str: str) -> bool:
+        """Return True if IP falls within RFC 2544 / proxy TUN Fake-IP range 198.18.0.0/15."""
+        clean = ip_str.split("%")[0].strip()
+        try:
+            ip = ipaddress.ip_address(clean)
+        except ValueError:
+            return False
+        if isinstance(ip, ipaddress.IPv6Address):
+            if ip.ipv4_mapped is not None:
+                return ip.ipv4_mapped in _FAKE_IP_IPV4_NET
+            return False
+        return ip in _FAKE_IP_IPV4_NET
+
+    @classmethod
+    def _build_disallowed_ip_error(
+        cls,
+        host_port: str,
+        ip_str: str,
+        *,
+        step: str,
+        is_literal: bool,
+    ) -> EngineAppError:
+        reason = "is non-public address" if is_literal else "resolved to non-public address"
+        if cls.is_fake_ip_address(ip_str):
+            return EngineAppError(
+                403,
+                "DISALLOWED_TARGET_ADDRESS",
+                f"Target '{host_port}' {reason} '{ip_str}' (suspected proxy Fake-IP 198.18.0.0/15).",
+                field_path="url",
+                step=step,
+                category="suspected_proxy_fake_ip",
+                recovery_hint="域名解析到了 198.18.0.0/15（常见代理/TUN Fake-IP 网段），本地引擎按安全策略拒绝访问非公网地址。请关闭该域名的代理 Fake-IP/直连放行，或在下方直接切换为人工粘贴/上传 HTML。",
+                details={
+                    "host": host_port,
+                    "resolvedIp": ip_str,
+                    "cidr": "198.18.0.0/15",
+                    "suspectedFakeIp": True,
+                },
+            )
+        return EngineAppError(
+            403,
+            "DISALLOWED_TARGET_ADDRESS",
+            f"Target '{host_port}' {reason} '{ip_str}'.",
+            field_path="url",
+            step=step,
+            category="address_policy_rejected",
+            recovery_hint="目标地址属于非公网/受限网段，已被公网地址策略拦截。请核对目标 URL，或在下方使用人工粘贴/上传 HTML 导入样本。",
+            details={
+                "host": host_port,
+                "resolvedIp": ip_str,
+                "suspectedFakeIp": False,
+            },
+        )
 
     @classmethod
     def is_public_ip(cls, ip_str: str) -> bool:
@@ -314,13 +486,23 @@ class TargetUrlPolicy:
             return False
         return self._host_port_key(parsed, port) in self.allowed_fetch_hosts
 
-    def _validate_resolved_ips(self, clean_host: str, port: int, ips: list[str]) -> list[str]:
+    def _validate_resolved_ips(
+        self,
+        clean_host: str,
+        port: int,
+        ips: list[str],
+        *,
+        step: str = "dns_policy_check",
+    ) -> list[str]:
         if not ips:
             raise EngineAppError(
                 502,
                 "DNS_RESOLUTION_FAILED",
                 f"No IP addresses returned for target host '{clean_host}'.",
                 field_path="url",
+                step="dns_resolution",
+                category="dns_error",
+                recovery_hint="DNS 未返回可用 IP 地址。请检查域名是否正确，或在下方切换为人工粘贴/上传 HTML。",
             )
         host_port = f"{clean_host}:{port}"
         if not self.strict_public_only and host_port in self.allowed_fetch_hosts:
@@ -329,28 +511,35 @@ class TargetUrlPolicy:
         for ip_str in ips:
             try:
                 if not self.is_public_ip(ip_str):
-                    raise EngineAppError(
-                        403,
-                        "DISALLOWED_TARGET_ADDRESS",
-                        f"Target '{host_port}' resolved to non-public address '{ip_str}'.",
-                        field_path="url",
-                    )
+                    raise self._build_disallowed_ip_error(host_port, ip_str, step=step, is_literal=False)
             except ValueError as exc:
                 raise EngineAppError(
                     502,
                     "DNS_RESOLUTION_FAILED",
                     f"Resolver returned invalid IP '{ip_str}' for '{clean_host}'.",
                     field_path="url",
+                    step="dns_resolution",
+                    category="dns_error",
+                    recovery_hint="DNS 返回了无效 IP 地址，请检查本机解析配置。",
                 ) from exc
         return ips
 
-    def _prepare_host_and_literal(self, hostname: str, port: int) -> tuple[str, str | None]:
+    def _prepare_host_and_literal(
+        self,
+        hostname: str,
+        port: int,
+        *,
+        step: str = "url_policy_check",
+    ) -> tuple[str, str | None]:
         if not (1 <= port <= 65535):
             raise EngineAppError(
                 403,
                 "INVALID_URL_PORT",
                 f"Target port {port} is out of range.",
                 field_path="url",
+                step=step,
+                category="address_policy_rejected",
+                recovery_hint="目标 URL 端口超出合法范围 (1-65535)。",
             )
         clean_host = hostname.strip().strip("[]").lower()
         if not clean_host:
@@ -359,6 +548,9 @@ class TargetUrlPolicy:
                 "INVALID_TARGET_HOST",
                 "Target host is empty.",
                 field_path="url",
+                step=step,
+                category="address_policy_rejected",
+                recovery_hint="目标 URL 缺少主机名。",
             )
         try:
             literal_ip = str(ipaddress.ip_address(clean_host.split("%")[0]))
@@ -366,24 +558,32 @@ class TargetUrlPolicy:
             literal_ip = None
         return clean_host, literal_ip
 
-    def _check_literal_ip(self, clean_host: str, port: int, literal_ip: str) -> list[str]:
+    def _check_literal_ip(
+        self,
+        clean_host: str,
+        port: int,
+        literal_ip: str,
+        *,
+        step: str = "url_policy_check",
+    ) -> list[str]:
         host_port = f"{clean_host}:{port}"
         if not self.strict_public_only and host_port in self.allowed_fetch_hosts:
             return [literal_ip]
         if not self.is_public_ip(literal_ip):
-            raise EngineAppError(
-                403,
-                "DISALLOWED_TARGET_ADDRESS",
-                f"Target '{host_port}' is non-public address '{literal_ip}'.",
-                field_path="url",
-            )
+            raise self._build_disallowed_ip_error(host_port, literal_ip, step=step, is_literal=True)
         return [literal_ip]
 
-    def resolve_and_validate_endpoints(self, hostname: str, port: int) -> list[str]:
+    def resolve_and_validate_endpoints(
+        self,
+        hostname: str,
+        port: int,
+        *,
+        step: str = "url_policy_check",
+    ) -> list[str]:
         """Resolve hostname synchronously and return validated IPs."""
-        clean_host, literal_ip = self._prepare_host_and_literal(hostname, port)
+        clean_host, literal_ip = self._prepare_host_and_literal(hostname, port, step=step)
         if literal_ip is not None:
-            return self._check_literal_ip(clean_host, port, literal_ip)
+            return self._check_literal_ip(clean_host, port, literal_ip, step=step)
 
         try:
             ips = self._dns_resolver(clean_host, port)
@@ -393,9 +593,13 @@ class TargetUrlPolicy:
                 "DNS_RESOLUTION_FAILED",
                 f"Failed to resolve target host '{clean_host}': {exc}",
                 field_path="url",
+                step="dns_resolution",
+                category="dns_error",
+                recovery_hint="域名 DNS 解析失败。请检查网络/域名拼写，或在下方改用人工粘贴/上传 HTML。",
             ) from exc
 
-        return self._validate_resolved_ips(clean_host, port, ips)
+        dns_step = "dns_policy_check" if step == "url_policy_check" else step
+        return self._validate_resolved_ips(clean_host, port, ips, step=dns_step)
 
     async def resolve_and_validate_endpoints_async(
         self,
@@ -403,11 +607,12 @@ class TargetUrlPolicy:
         port: int,
         *,
         timeout: float | None = None,
+        step: str = "url_policy_check",
     ) -> list[str]:
         """Resolve hostname without blocking the event loop, enforcing optional timeout budget."""
-        clean_host, literal_ip = self._prepare_host_and_literal(hostname, port)
+        clean_host, literal_ip = self._prepare_host_and_literal(hostname, port, step=step)
         if literal_ip is not None:
-            return self._check_literal_ip(clean_host, port, literal_ip)
+            return self._check_literal_ip(clean_host, port, literal_ip, step=step)
 
         loop = asyncio.get_running_loop()
         fut = loop.run_in_executor(_DNS_EXECUTOR, self._dns_resolver, clean_host, port)
@@ -424,6 +629,9 @@ class TargetUrlPolicy:
                 "FETCH_TIMEOUT",
                 f"DNS resolution timed out for '{clean_host}'.",
                 field_path="url",
+                step="dns_resolution",
+                category="timeout",
+                recovery_hint="DNS 解析超时。请检查网络连接或稍后重试，也可改用人工粘贴/上传 HTML。",
             ) from exc
         except socket.gaierror as exc:
             raise EngineAppError(
@@ -431,14 +639,24 @@ class TargetUrlPolicy:
                 "DNS_RESOLUTION_FAILED",
                 f"Failed to resolve target host '{clean_host}': {exc}",
                 field_path="url",
+                step="dns_resolution",
+                category="dns_error",
+                recovery_hint="域名 DNS 解析失败。请检查网络/域名拼写，或在下方改用人工粘贴/上传 HTML。",
             ) from exc
 
-        return self._validate_resolved_ips(clean_host, port, ips)
+        dns_step = "dns_policy_check" if step == "url_policy_check" else step
+        return self._validate_resolved_ips(clean_host, port, ips, step=dns_step)
 
-    def resolve_and_validate_endpoint(self, hostname: str, port: int) -> str:
-        return self.resolve_and_validate_endpoints(hostname, port)[0]
+    def resolve_and_validate_endpoint(
+        self,
+        hostname: str,
+        port: int,
+        *,
+        step: str = "url_policy_check",
+    ) -> str:
+        return self.resolve_and_validate_endpoints(hostname, port, step=step)[0]
 
-    def _parse_and_check_url_syntax(self, raw_url: str) -> tuple[str, str, int]:
+    def _parse_and_check_url_syntax(self, raw_url: str, *, step: str = "url_policy_check") -> tuple[str, str, int]:
         candidate = raw_url.strip()
         try:
             parsed = urlparse(candidate)
@@ -446,8 +664,11 @@ class TargetUrlPolicy:
             raise EngineAppError(
                 403,
                 "INVALID_URL",
-                f"Malformed target URL: {exc}",
+                f"Malformed target URL ({type(exc).__name__}).",
                 field_path="url",
+                step=step,
+                category="address_policy_rejected",
+                recovery_hint="目标 URL 格式无效，请检查后重试。",
             ) from exc
 
         scheme = parsed.scheme.lower()
@@ -457,6 +678,9 @@ class TargetUrlPolicy:
                 "DISALLOWED_URL_SCHEME",
                 f"Target URL scheme '{scheme or 'none'}' is not allowed.",
                 field_path="url",
+                step=step,
+                category="address_policy_rejected",
+                recovery_hint="仅允许 http:// 或 https:// 协议的目标 URL。",
             )
         if parsed.username or parsed.password:
             raise EngineAppError(
@@ -464,19 +688,28 @@ class TargetUrlPolicy:
                 "URL_USERINFO_FORBIDDEN",
                 "Target URL must not contain embedded credentials.",
                 field_path="url",
+                step=step,
+                category="address_policy_rejected",
+                recovery_hint="目标 URL 禁止内嵌用户名或密码，请移除凭据信息后重试。",
             )
 
-        port = self._safe_parse_port(parsed)
+        port = self._safe_parse_port(parsed, step=step)
         return candidate, parsed.hostname, port
 
-    def validate_url(self, raw_url: str) -> str:
-        candidate, hostname, port = self._parse_and_check_url_syntax(raw_url)
-        self.resolve_and_validate_endpoint(hostname, port)
+    def validate_url(self, raw_url: str, *, step: str = "url_policy_check") -> str:
+        candidate, hostname, port = self._parse_and_check_url_syntax(raw_url, step=step)
+        self.resolve_and_validate_endpoint(hostname, port, step=step)
         return candidate
 
-    async def validate_url_async(self, raw_url: str, *, timeout: float | None = None) -> str:
-        candidate, hostname, port = self._parse_and_check_url_syntax(raw_url)
-        await self.resolve_and_validate_endpoints_async(hostname, port, timeout=timeout)
+    async def validate_url_async(
+        self,
+        raw_url: str,
+        *,
+        timeout: float | None = None,
+        step: str = "url_policy_check",
+    ) -> str:
+        candidate, hostname, port = self._parse_and_check_url_syntax(raw_url, step=step)
+        await self.resolve_and_validate_endpoints_async(hostname, port, timeout=timeout, step=step)
         return candidate
 
 

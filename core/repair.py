@@ -22,7 +22,15 @@ _RULE_SUBFIELDS: tuple[str, ...] = ("selector", "extract", "attr", "scope")
 
 
 def _build_allowed_repair_paths() -> frozenset[str]:
-    paths: set[str] = {"search.listSelector", "toc.listSelector"}
+    paths: set[str] = {
+        "search.listSelector",
+        "toc.listSelector",
+        "content.pagination",
+        "content.pagination.maxPages",
+        "content.pagination.nextPageUrl",
+    }
+    for sub in _RULE_SUBFIELDS:
+        paths.add(f"content.pagination.nextPageUrl.{sub}")
     for stage, fields in _STAGE_RULE_FIELDS.items():
         for field_name in fields:
             base_path = f"{stage}.{field_name}"

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import logging
 import signal
 import time
 import uuid
@@ -15,23 +16,34 @@ from typing import Any, Callable
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
-from core.runner import ChainAssertions, PageSample, StageName, test_chain_by_stage
+from core.runner import (
+    ChainAssertions,
+    PageSample,
+    StageName,
+    normalize_observed_redirects,
+    test_chain_by_stage,
+)
 from core.source_spec import SourceSpec
 
-from .config import CloudConfig
+from .config import CloudAppError, CloudConfig
 from .db.models import (
     CloudJob,
     CloudJobEvent,
     CloudPageSnapshot,
     CloudRuleSet,
+    CloudRuleSetContentPage,
     CloudRuleSetSample,
     CloudTestResult,
     CloudTestRun,
+    CloudTestRunPagination,
 )
+from .db.safety import redact_database_url
 from .db.session import create_cloud_session_factory, create_pg_engine, run_cloud_migrations
-from .storage import PrivateObjectStorage
+from .storage import ObjectStorageBackend, create_private_storage, retry_pending_storage_cleanups
+from .sync_package import build_page_sample_from_bytes
 
 STAGE_ORDER: tuple[StageName, ...] = ("search", "detail", "toc", "content")
+logger = logging.getLogger(__name__)
 
 
 def _utc_now() -> datetime:
@@ -44,15 +56,38 @@ def _ensure_utc(dt: datetime) -> datetime:
     return dt
 
 
-def _compute_samples_fingerprint(stage_snapshots: dict[str, dict[str, Any]]) -> str:
-    normalized = {
-        stage: {
+def _compute_samples_fingerprint(
+    stage_snapshots: dict[str, dict[str, Any]],
+    content_pages: list[dict[str, Any]] | None = None,
+) -> str:
+    normalized: dict[str, Any] = {}
+    for stage, info in sorted(stage_snapshots.items()):
+        entry: dict[str, Any] = {
             "snapshotId": info.get("snapshotId", ""),
             "pageUrl": info.get("pageUrl", ""),
             "sha256": info.get("sha256", ""),
         }
-        for stage, info in sorted(stage_snapshots.items())
-    }
+        if info.get("requestedUrl"):
+            entry["requestedUrl"] = info["requestedUrl"]
+        if info.get("requestMethod") is not None:
+            entry["requestMethod"] = info["requestMethod"]
+        if info.get("requestBodySha256") is not None:
+            entry["requestBodySha256"] = info["requestBodySha256"]
+        if info.get("observedRedirects") is not None:
+            entry["observedRedirects"] = info["observedRedirects"]
+        if info.get("sampleFormat") in ("html", "json"):
+            entry["sampleFormat"] = info["sampleFormat"]
+        normalized[stage] = entry
+    if content_pages:
+        normalized["contentPages"] = [
+            {
+                "snapshotId": item.get("snapshotId", ""),
+                "pageUrl": item.get("pageUrl", ""),
+                "sha256": item.get("sha256", ""),
+                **({"requestedUrl": item["requestedUrl"]} if item.get("requestedUrl") else {}),
+            }
+            for item in content_pages
+        ]
     raw = json.dumps(normalized, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(raw).hexdigest()
 
@@ -76,13 +111,17 @@ class CloudWorker:
         self,
         *,
         session_factory: sessionmaker[Session],
-        storage: PrivateObjectStorage,
+        storage: ObjectStorageBackend,
         worker_id: str | None = None,
         lease_seconds: int = 30,
         poll_interval: float = 0.25,
         stage_delay_seconds: float = 0.0,
         mid_execution_hook: Callable[[str, int], None] | None = None,
         fail_before_commit_hook: Callable[[str, int], None] | None = None,
+        storage_cleanup_enabled: bool = True,
+        storage_cleanup_interval_seconds: float = 60.0,
+        storage_cleanup_batch_size: int = 50,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._storage = storage
@@ -92,10 +131,74 @@ class CloudWorker:
         self._stage_delay_seconds = stage_delay_seconds
         self._mid_execution_hook = mid_execution_hook
         self._fail_before_commit_hook = fail_before_commit_hook
+        self._clock = clock or _utc_now
+        self._storage_cleanup_enabled = bool(storage_cleanup_enabled)
+        self._storage_cleanup_interval_seconds = max(0.01, float(storage_cleanup_interval_seconds))
+        self._storage_cleanup_batch_size = max(1, int(storage_cleanup_batch_size))
+        self._next_storage_cleanup_at: datetime | None = (
+            _ensure_utc(self._clock()) + timedelta(seconds=self._storage_cleanup_interval_seconds)
+            if self._storage_cleanup_enabled
+            else None
+        )
+        self._last_storage_cleanup_at: datetime | None = None
+        self._last_storage_cleanup_stats: dict[str, int] | None = None
+        self._storage_cleanup_runs: int = 0
+        self._storage_cleanup_errors: int = 0
         self._stop_requested = False
 
     def stop(self) -> None:
         self._stop_requested = True
+
+    def _current_time(self, now: datetime | None = None) -> datetime:
+        return _ensure_utc(now) if now is not None else _ensure_utc(self._clock())
+
+    def run_storage_cleanup_once(
+        self,
+        *,
+        now: datetime | None = None,
+        ignore_disabled: bool = False,
+    ) -> dict[str, int] | None:
+        """Execute a single bounded cleanup batch for queued rollback objects."""
+        if not self._storage_cleanup_enabled and not ignore_disabled:
+            return None
+        current = self._current_time(now)
+        self._next_storage_cleanup_at = current + timedelta(seconds=self._storage_cleanup_interval_seconds)
+        try:
+            stats = retry_pending_storage_cleanups(
+                self._storage,
+                self._session_factory,
+                limit=self._storage_cleanup_batch_size,
+                now=current,
+                worker_id=self.worker_id,
+            )
+            self._last_storage_cleanup_at = current
+            self._last_storage_cleanup_stats = stats
+            self._storage_cleanup_runs += 1
+            if stats["processed"] > 0:
+                logger.info(
+                    "[cloud-worker:%s] Storage cleanup batch complete: %s",
+                    self.worker_id,
+                    json.dumps(stats, sort_keys=True),
+                )
+            return stats
+        except Exception as exc:
+            safe_msg = redact_database_url(self._storage.redact_text(str(exc)))
+            self._storage_cleanup_errors += 1
+            logger.warning(
+                "[cloud-worker:%s] Storage cleanup round failed (%s): %s",
+                self.worker_id,
+                type(exc).__name__,
+                safe_msg,
+            )
+            return None
+
+    def run_storage_cleanup_if_due(self, *, now: datetime | None = None) -> dict[str, int] | None:
+        if not self._storage_cleanup_enabled:
+            return None
+        current = self._current_time(now)
+        if self._next_storage_cleanup_at is not None and current < self._next_storage_cleanup_at:
+            return None
+        return self.run_storage_cleanup_once(now=current)
 
     @staticmethod
     def _append_event(
@@ -411,6 +514,15 @@ class CloudWorker:
                 snaps_by_stage: dict[StageName, CloudPageSnapshot] = {
                     ln.stage: sn for ln, sn in links  # type: ignore[misc]
                 }
+                cp_links = session.execute(
+                    select(CloudRuleSetContentPage, CloudPageSnapshot)
+                    .join(CloudPageSnapshot, CloudRuleSetContentPage.snapshot_id == CloudPageSnapshot.id)
+                    .where(CloudRuleSetContentPage.rule_set_id == rs.id)
+                    .order_by(CloudRuleSetContentPage.page_index.asc())
+                ).all()
+                cp_pairs: list[tuple[str | None, CloudPageSnapshot]] = [
+                    (cp.requested_url, sn) for cp, sn in cp_links
+                ]
                 owner_id = job.owner_id
                 project_id = job.project_id
 
@@ -428,23 +540,92 @@ class CloudWorker:
                     expected_sha256=sn.sha256,
                     expected_byte_size=sn.byte_size,
                 )
-                html = raw_bytes.decode(sn.encoding or "utf-8")
-                samples_by_stage[st] = PageSample(
-                    pageUrl=sn.page_url,
-                    stage=st,
-                    inputKind=sn.input_kind,  # type: ignore[arg-type]
-                    html=html,
-                    sha256=sn.sha256,
-                    byteSize=sn.byte_size,
-                    capturedAt=sn.captured_at,
+                sn_req_method = sn.request_method if sn.request_method in ("GET", "POST") else None
+                sn_sample_fmt = sn.sample_format if sn.sample_format in ("html", "json") else None
+                sn_obs_redirects = (
+                    normalize_observed_redirects(json.loads(sn.observed_redirects_json))
+                    if sn.observed_redirects_json is not None
+                    else None
                 )
-                sample_refs[st] = {
+                samples_by_stage[st] = build_page_sample_from_bytes(
+                    raw=raw_bytes,
+                    page_url=sn.page_url,
+                    requested_url=sn.requested_url,
+                    stage=st,
+                    input_kind=sn.input_kind,
+                    encoding=sn.encoding,
+                    sample_format=sn_sample_fmt,  # type: ignore[arg-type]
+                    expected_sha256=sn.sha256,
+                    expected_byte_size=sn.byte_size,
+                    captured_at=sn.captured_at,
+                    request_method=sn_req_method,  # type: ignore[arg-type]
+                    request_body_sha256=sn.request_body_sha256,
+                    observed_redirects=sn_obs_redirects,
+                )
+                stage_ref: dict[str, Any] = {
                     "snapshotId": sn.id,
                     "pageUrl": sn.page_url,
                     "sha256": sn.sha256,
                     "byteSize": sn.byte_size,
                     "storageKey": sn.storage_key,
                 }
+                if sn.requested_url:
+                    stage_ref["requestedUrl"] = sn.requested_url
+                if sn_req_method is not None:
+                    stage_ref["requestMethod"] = sn_req_method
+                if sn.request_body_sha256 is not None:
+                    stage_ref["requestBodySha256"] = sn.request_body_sha256
+                if sn_obs_redirects is not None:
+                    stage_ref["observedRedirects"] = sn_obs_redirects
+                if sn_sample_fmt is not None:
+                    stage_ref["sampleFormat"] = sn_sample_fmt
+                sample_refs[st] = stage_ref
+
+            cont_samples: list[PageSample] = []
+            content_page_refs: list[dict[str, Any]] = []
+            for req_url, cp_sn in cp_pairs:
+                raw_cp = self._storage.get_bytes(
+                    cp_sn.storage_key,
+                    expected_owner_id=owner_id,
+                    expected_project_id=project_id,
+                    expected_sha256=cp_sn.sha256,
+                    expected_byte_size=cp_sn.byte_size,
+                )
+                effective_cp_req_url = req_url or cp_sn.requested_url
+                cp_sample_fmt = cp_sn.sample_format if cp_sn.sample_format in ("html", "json") else None
+                cont_samples.append(
+                    build_page_sample_from_bytes(
+                        raw=raw_cp,
+                        page_url=cp_sn.page_url,
+                        requested_url=effective_cp_req_url,
+                        stage="content",
+                        input_kind=cp_sn.input_kind,
+                        encoding=cp_sn.encoding,
+                        sample_format=cp_sample_fmt,  # type: ignore[arg-type]
+                        expected_sha256=cp_sn.sha256,
+                        expected_byte_size=cp_sn.byte_size,
+                        captured_at=cp_sn.captured_at,
+                    )
+                )
+                cp_ref: dict[str, Any] = {
+                    "snapshotId": cp_sn.id,
+                    "ownerId": owner_id,
+                    "projectId": project_id,
+                    "websiteId": cp_sn.website_id,
+                    "stage": cp_sn.stage,
+                    "status": cp_sn.status,
+                    "storageKey": cp_sn.storage_key,
+                    "sha256": cp_sn.sha256,
+                    "byteSize": cp_sn.byte_size,
+                    "encoding": cp_sn.encoding,
+                    "pageUrl": cp_sn.page_url,
+                    "requestedUrl": effective_cp_req_url,
+                    "inputKind": cp_sn.input_kind,
+                    "capturedAt": _ensure_utc(cp_sn.captured_at).isoformat(),
+                }
+                if cp_sample_fmt is not None:
+                    cp_ref["sampleFormat"] = cp_sample_fmt
+                content_page_refs.append(cp_ref)
 
             self._heartbeat_and_check_active(
                 job_id, attempt, stage="search", progress=30, message="正在使用私有快照执行四段联测..."
@@ -455,8 +636,30 @@ class CloudWorker:
                 time.sleep(self._stage_delay_seconds)
 
             started_ms = time.monotonic()
-            chain_res = test_chain_by_stage(spec, samples_by_stage, keyword=keyword, assertions=assertions)
+            chain_res = test_chain_by_stage(
+                spec,
+                samples_by_stage,
+                keyword=keyword,
+                assertions=assertions,
+                content_continuation_samples=cont_samples if cont_samples else None,
+            )
             total_ms = int((time.monotonic() - started_ms) * 1000)
+
+            content_pg = chain_res.stages["content"].pagination if "content" in chain_res.stages else None
+            if content_pg is not None:
+                ref_by_urls = {
+                    (item["pageUrl"], item.get("requestedUrl")): item["snapshotId"]
+                    for item in content_page_refs
+                }
+                for trace in content_pg.pages:
+                    if trace.pageIndex == 1:
+                        trace.snapshotId = sample_refs["content"]["snapshotId"]
+                    else:
+                        idx = trace.pageIndex - 2
+                        if 0 <= idx < len(content_page_refs) and content_page_refs[idx]["pageUrl"] == trace.pageUrl:
+                            trace.snapshotId = content_page_refs[idx]["snapshotId"]
+                        elif (trace.pageUrl, trace.requestedUrl) in ref_by_urls:
+                            trace.snapshotId = ref_by_urls[(trace.pageUrl, trace.requestedUrl)]
 
             self._heartbeat_and_check_active(
                 job_id,
@@ -469,10 +672,10 @@ class CloudWorker:
             if self._fail_before_commit_hook is not None:
                 self._fail_before_commit_hook(job_id, attempt)
 
-            samples_fp = _compute_samples_fingerprint(sample_refs)
+            samples_fp = _compute_samples_fingerprint(sample_refs, content_page_refs)
             test_run_id = str(uuid.uuid4())
             now = _utc_now()
-            result_summary = {
+            result_summary: dict[str, Any] = {
                 "testRunId": test_run_id,
                 "ruleSetId": rs.id,
                 "sourceId": source_id,
@@ -480,6 +683,8 @@ class CloudWorker:
                 "renderedSearchUrl": chain_res.renderedSearchUrl,
                 "samplesFingerprint": samples_fp,
             }
+            if chain_res.renderedSearchRequest is not None:
+                result_summary["renderedSearchRequest"] = chain_res.renderedSearchRequest
 
             with self._session_factory() as session:
                 res = session.execute(
@@ -558,6 +763,22 @@ class CloudWorker:
                         )
                     )
 
+                if chain_res.contentVerificationScope is not None or content_page_refs or content_pg is not None:
+                    session.add(
+                        CloudTestRunPagination(
+                            test_run_id=test_run_id,
+                            content_verification_scope=chain_res.contentVerificationScope,
+                            content_page_refs_json=(
+                                json.dumps(content_page_refs, ensure_ascii=False) if content_page_refs else None
+                            ),
+                            content_pagination_json=(
+                                json.dumps(content_pg.model_dump(mode="json"), ensure_ascii=False)
+                                if content_pg is not None
+                                else None
+                            ),
+                        )
+                    )
+
                 self._append_event(
                     session,
                     job_id,
@@ -577,10 +798,13 @@ class CloudWorker:
             return self._finalize_cancelled(job_id, attempt)
         except WorkerSimulatedCrashError:
             return "CRASH_SIMULATED"
+        except CloudAppError as exc:
+            return self._finalize_failed(job_id, attempt, exc.code, self._storage.redact_text(exc.message))
         except Exception as exc:
-            return self._finalize_failed(job_id, attempt, "WORKER_EXECUTION_FAILED", str(exc))
+            return self._finalize_failed(job_id, attempt, "WORKER_EXECUTION_FAILED", self._storage.redact_text(str(exc)))
 
     def run_once(self) -> str | None:
+        self.run_storage_cleanup_if_due()
         self.reclaim_expired_leases()
         claimed = self.claim_next_job()
         if claimed is None:
@@ -606,31 +830,65 @@ class CloudWorker:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="BookSource Studio P4 Cloud Worker")
     parser.add_argument("--database-url", default=None)
+    parser.add_argument("--storage-backend", choices=("local", "s3"), default=None)
     parser.add_argument("--storage-dir", type=Path, default=None)
     parser.add_argument("--worker-id", default=None)
     parser.add_argument("--lease-seconds", type=int, default=30)
     parser.add_argument("--poll-interval", type=float, default=0.25)
+    parser.add_argument("--disable-storage-cleanup", action="store_true")
+    parser.add_argument("--storage-cleanup-interval-seconds", type=float, default=None)
+    parser.add_argument("--storage-cleanup-batch-size", type=int, default=None)
+    parser.add_argument("--run-storage-cleanup", action="store_true", help="Run one cleanup retry batch in --once mode.")
     parser.add_argument("--once", action="store_true", help="Drain queued jobs and exit.")
     args = parser.parse_args(argv)
 
-    cfg = CloudConfig()
-    if args.database_url:
-        cfg.database_url = args.database_url
-    if args.storage_dir:
-        cfg.storage_dir = args.storage_dir
-    if args.lease_seconds:
-        cfg.worker_lease_seconds = args.lease_seconds
+    cfg = CloudConfig(
+        **(
+            {"storage_backend": args.storage_backend}
+            if args.storage_backend is not None
+            else {}
+        ),
+        **(
+            {"database_url": args.database_url}
+            if args.database_url is not None
+            else {}
+        ),
+        **(
+            {"storage_dir": args.storage_dir}
+            if args.storage_dir is not None
+            else {}
+        ),
+        **(
+            {"worker_lease_seconds": args.lease_seconds}
+            if args.lease_seconds
+            else {}
+        ),
+        **({"storage_cleanup_enabled": False} if args.disable_storage_cleanup else {}),
+        **(
+            {"storage_cleanup_interval_seconds": args.storage_cleanup_interval_seconds}
+            if args.storage_cleanup_interval_seconds is not None
+            else {}
+        ),
+        **(
+            {"storage_cleanup_batch_size": args.storage_cleanup_batch_size}
+            if args.storage_cleanup_batch_size is not None
+            else {}
+        ),
+    )
 
     run_cloud_migrations(cfg.database_url)
     engine = create_pg_engine(cfg.database_url)
     session_factory = create_cloud_session_factory(engine)
-    storage = PrivateObjectStorage(cfg.storage_dir, max_object_bytes=cfg.max_export_bytes)
+    storage = create_private_storage(cfg)
     worker = CloudWorker(
         session_factory=session_factory,
         storage=storage,
         worker_id=args.worker_id,
         lease_seconds=cfg.worker_lease_seconds,
         poll_interval=args.poll_interval,
+        storage_cleanup_enabled=cfg.storage_cleanup_enabled,
+        storage_cleanup_interval_seconds=cfg.storage_cleanup_interval_seconds,
+        storage_cleanup_batch_size=cfg.storage_cleanup_batch_size,
     )
 
     def _handle_sig(_signum, _frame) -> None:
@@ -641,12 +899,20 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if args.once:
+            if args.run_storage_cleanup:
+                cleanup_stats = worker.run_storage_cleanup_once()
+                if cleanup_stats is not None:
+                    print(
+                        f"[cloud-worker:{worker.worker_id}] Cleanup batch: {json.dumps(cleanup_stats, sort_keys=True)}",
+                        flush=True,
+                    )
             count = worker.run_until_empty()
             print(f"[cloud-worker:{worker.worker_id}] Processed {count} queued job(s).", flush=True)
         else:
             print(f"[cloud-worker:{worker.worker_id}] Polling PostgreSQL queue...", flush=True)
             worker.run_forever()
     finally:
+        storage.close()
         engine.dispose()
     return 0
 

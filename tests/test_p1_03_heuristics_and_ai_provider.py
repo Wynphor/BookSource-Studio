@@ -265,6 +265,13 @@ async def test_p1_03_manual_openai_provider_and_failure_resilience(tmp_path: Pat
             assert mock_state.chat_completion_calls == calls_before
 
             # Confirmed valid call with matching previewToken -> produces REVIEW_REQUIRED candidate, discard leaves draft untouched
+            mock_state.valid_spec_payload = {
+                **valid_spec,
+                "search": {
+                    **valid_spec["search"],
+                    "author": {"selector": ".missing-author", "extract": "text", "scope": "item"},
+                },
+            }
             gen_ok = await client.post(
                 "/api/v1/rules/generate",
                 headers=headers,
@@ -283,6 +290,13 @@ async def test_p1_03_manual_openai_provider_and_failure_resilience(tmp_path: Pat
             cand1 = gen_ok.json()["candidate"]
             assert cand1["status"] == "REVIEW_REQUIRED"
             assert cand1["schemaValid"] is True
+            stage_preview = cand1["stagePreviews"]["search"]
+            assert stage_preview["ok"] is True
+            assert stage_preview["matchCount"] > 0
+            assert stage_preview["needsManualReview"] is True
+            assert any(d["code"] == "OPTIONAL_FIELD_UNMATCHED" and d["fieldPath"] == "search.author"
+                       for d in stage_preview["diagnostics"])
+            mock_state.valid_spec_payload = valid_spec
 
             disc = await client.post(f"/api/v1/rules/candidates/{cand1['candidateId']}/discard", headers=headers)
             assert disc.status_code == 200 and disc.json()["status"] == "DISCARDED"
@@ -386,6 +400,7 @@ async def test_p1_03_manual_openai_provider_and_failure_resilience(tmp_path: Pat
                     "name": "Controlled Mock OpenAI",
                     "endpoint": f"http://127.0.0.1:{mock_port}/alt",
                     "defaultModel": "mock-repair-v1",
+                    "apiKey": secret_key,
                     "timeoutSeconds": 0.35,
                 },
             )
@@ -420,6 +435,7 @@ async def test_p1_03_manual_openai_provider_and_failure_resilience(tmp_path: Pat
                     "name": "Controlled Mock OpenAI",
                     "endpoint": f"http://127.0.0.1:{mock_port}",
                     "defaultModel": "mock-novel-v1",
+                    "apiKey": secret_key,
                     "timeoutSeconds": 0.35,
                 },
             )

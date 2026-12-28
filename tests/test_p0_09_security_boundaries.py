@@ -282,7 +282,7 @@ async def test_p0_09_xss_payload_html_and_ai_output_rendered_as_data(tmp_path: P
             browser = await pw.chromium.launch(channel="chrome", headless=True)
             try:
                 page = await browser.new_page()
-                await page.goto(f"http://127.0.0.1:{engine_port}/#/workbench", wait_until="networkidle")
+                await page.goto(f"http://127.0.0.1:{engine_port}/#/workbench?view=all", wait_until="networkidle")
                 await page.wait_for_selector('[data-testid="capabilities-box"]')
 
                 await page.fill('[data-testid="preview-html-input"]', xss_html)

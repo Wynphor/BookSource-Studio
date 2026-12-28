@@ -162,7 +162,7 @@ async def test_p3_01_workbench_syncs_job_completed_between_project_detail_and_jo
                 try:
                     ctx = await browser.new_context()
                     page = await ctx.new_page()
-                    await page.goto(f"http://127.0.0.1:{port}/#/workbench", wait_until="networkidle")
+                    await page.goto(f"http://127.0.0.1:{port}/#/workbench?view=all", wait_until="networkidle")
                     await page.wait_for_selector('[data-testid="capabilities-box"]')
 
                     await page.fill('[data-testid="new-project-name-input"]', "任务同步竞态站")
