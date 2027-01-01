@@ -1,42 +1,41 @@
 param(
     [int]$Port = 18420,
     [string]$DataDir = ".\data",
-    [string]$AllowedCrossOrigin = "",
-    [switch]$PrintPairingCode,
-    [switch]$SnapshotCleanupEnabled,
-    [double]$SnapshotCleanupIntervalSeconds = 0
+    [switch]$Lan,
+    [switch]$NoVerifySsl
 )
 
 $ErrorActionPreference = "Stop"
 $env:PYTHONUTF8 = "1"
 $env:PYTHONIOENCODING = "utf-8"
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $VenvPython = Join-Path $RepoRoot ".venv\Scripts\python.exe"
 $WebDist = Join-Path $RepoRoot "apps\web\dist"
 
 if (-not (Test-Path $VenvPython)) {
-    throw "Virtual environment not found at $VenvPython. Run 'python -m uv sync' first."
+    throw "Virtual environment not found at $VenvPython."
 }
 
 $env:PYTHONPATH = "$RepoRoot;$RepoRoot\apps\local-engine"
 $env:BSS_PORT = "$Port"
+$env:BSS_HOST = if ($Lan) { "0.0.0.0" } else { "127.0.0.1" }
 $env:BSS_DATA_DIR = $DataDir
 $env:BSS_WEB_DIST = if (Test-Path $WebDist) { $WebDist } else { "" }
-$env:BSS_ALLOWED_CROSS_ORIGIN = $AllowedCrossOrigin
-$env:BSS_PRINT_PAIRING = if ($PrintPairingCode) { "1" } else { "0" }
-if ($SnapshotCleanupEnabled) {
-    $env:BSS_SNAPSHOT_CLEANUP_ENABLED = "1"
-} elseif (-not $env:BSS_SNAPSHOT_CLEANUP_ENABLED) {
-    $env:BSS_SNAPSHOT_CLEANUP_ENABLED = "0"
-}
-if ($SnapshotCleanupIntervalSeconds -gt 0) {
-    $env:BSS_SNAPSHOT_CLEANUP_INTERVAL_SECONDS = "$SnapshotCleanupIntervalSeconds"
-} elseif (-not $env:BSS_SNAPSHOT_CLEANUP_INTERVAL_SECONDS) {
-    $env:BSS_SNAPSHOT_CLEANUP_INTERVAL_SECONDS = "3600"
-}
+$env:BSS_VERIFY_SSL = if ($NoVerifySsl) { "0" } else { "1" }
 
-Write-Host "Starting BookSource Studio Local Engine at http://127.0.0.1:$Port/#/workbench"
+Write-Host "BookSource Studio V2 running at http://127.0.0.1:$Port/"
+if ($Lan) {
+    $lanIps = & $VenvPython -c "import sys; sys.path.insert(0, r'$RepoRoot\apps\local-engine'); from local_engine.legado_phone import detect_lan_ipv4_candidates; print('\n'.join(detect_lan_ipv4_candidates()))"
+    if ($lanIps) {
+        Write-Host "LAN access enabled (0.0.0.0:$Port):"
+        foreach ($ip in ($lanIps -split "`r?`n")) {
+            if ($ip.Trim()) { Write-Host "  -> http://$($ip.Trim()):$Port/" }
+        }
+    }
+    Write-Host "Tip: If phone cannot reach the LAN URL, allow inbound TCP port $Port in Windows Firewall."
+}
 Write-Host "Press Ctrl+C to stop."
 
 & $VenvPython -c @"
@@ -45,22 +44,13 @@ from pathlib import Path
 from local_engine.config import EngineConfig
 from local_engine.main import create_app
 
-cross = [os.environ['BSS_ALLOWED_CROSS_ORIGIN']] if os.environ.get('BSS_ALLOWED_CROSS_ORIGIN') else []
 web_dist = Path(os.environ['BSS_WEB_DIST']) if os.environ.get('BSS_WEB_DIST') else None
-cleanup_enabled = os.environ.get('BSS_SNAPSHOT_CLEANUP_ENABLED', '0').strip().lower() in ('1', 'true', 'yes', 'on')
-cleanup_interval = float(os.environ.get('BSS_SNAPSHOT_CLEANUP_INTERVAL_SECONDS', '3600'))
 cfg = EngineConfig(
-    host='127.0.0.1',
+    host=os.environ.get('BSS_HOST', '127.0.0.1'),
     port=int(os.environ['BSS_PORT']),
     data_dir=Path(os.environ['BSS_DATA_DIR']),
     web_dist_dir=web_dist,
-    allowed_cross_origins=cross,
-    snapshot_cleanup_enabled=cleanup_enabled,
-    snapshot_cleanup_interval_seconds=cleanup_interval,
+    verify_ssl=(os.environ.get('BSS_VERIFY_SSL', '1') == '1'),
 )
-app = create_app(cfg)
-if os.environ.get('BSS_PRINT_PAIRING') == '1':
-    code = app.state.pairing_manager.issue_code()
-    print(f'[PAIRING_CODE] {code}', flush=True)
-uvicorn.run(app, host=cfg.host, port=cfg.port, log_level='info')
+uvicorn.run(create_app(cfg), host=cfg.host, port=cfg.port, log_level='info')
 "@

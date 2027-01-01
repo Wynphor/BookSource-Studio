@@ -869,7 +869,7 @@ def _suggest_search_stage(
         effective_existing_tpl = existing_stage["urlTemplate"]
     url_template, url_template_evidenced, url_template_uncertain, url_template_reason = _resolve_search_url_template(
         base_url,
-        sample.pageUrl,
+        sample.requestedUrl or sample.pageUrl,
         effective_existing_tpl,
         request_config=request_config,
     )

@@ -179,12 +179,12 @@ class RequestHeaders(BaseModel):
         if err_code is not None or origin is None:
             raise _semantic_error(
                 err_code if err_code in ("INVALID_URL_PORT", "URL_USERINFO_FORBIDDEN") else "INVALID_REQUEST_HEADER",
-                err_msg or "Referer must be an absolute https:// URL without credentials.",
+                err_msg or "Referer must be an absolute http:// or https:// URL without credentials.",
             )
-        if not origin.startswith("https://"):
+        if not origin.startswith(("http://", "https://")):
             raise _semantic_error(
                 "INVALID_REQUEST_HEADER",
-                "Referer must be an absolute https:// URL without credentials.",
+                "Referer must be an absolute http:// or https:// URL without credentials.",
             )
         return clean
 
@@ -357,7 +357,7 @@ class SearchStage(BaseModel):
         if not candidate:
             raise _semantic_error(
                 "INVALID_ALLOWED_ORIGIN",
-                "search.allowedOrigin must be an exact https://<host>[:<port>] origin.",
+                "search.allowedOrigin must be an exact http:// or https://<host>[:<port>] origin.",
             )
         origin, err_code, err_msg = parse_http_url_origin(candidate)
         if err_code is not None or origin is None:
@@ -368,13 +368,13 @@ class SearchStage(BaseModel):
             )
             raise _semantic_error(
                 code,
-                err_msg or "search.allowedOrigin must be an exact https://<host>[:<port>] origin.",
+                err_msg or "search.allowedOrigin must be an exact http:// or https://<host>[:<port>] origin.",
             )
         parsed = urlparse(candidate)
-        if parsed.scheme.lower() != "https" or not parsed.hostname:
+        if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
             raise _semantic_error(
                 "INVALID_ALLOWED_ORIGIN",
-                "search.allowedOrigin must use the https:// scheme with a valid host.",
+                "search.allowedOrigin must use the http:// or https:// scheme with a valid host.",
             )
         if parsed.path or parsed.params or parsed.query or parsed.fragment:
             raise _semantic_error(
@@ -403,12 +403,12 @@ class SearchStage(BaseModel):
         origin, err_code, err_msg = parse_http_url_origin(probed)
         if err_code is not None or origin is None:
             code = err_code if err_code in ("INVALID_URL_PORT", "URL_USERINFO_FORBIDDEN") else "INVALID_SEARCH_URL"
-            raise _semantic_error(code, err_msg or "search.urlTemplate must be an absolute https:// URL.")
+            raise _semantic_error(code, err_msg or "search.urlTemplate must be an absolute http:// or https:// URL.")
         parsed = urlparse(probed)
-        if parsed.scheme.lower() != "https" or not parsed.hostname:
+        if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
             raise _semantic_error(
                 "INVALID_SEARCH_URL",
-                "search.urlTemplate must be an absolute https:// URL.",
+                "search.urlTemplate must be an absolute http:// or https:// URL.",
             )
         if parsed.fragment:
             raise _semantic_error(
@@ -717,12 +717,12 @@ class ExploreCategory(BaseModel):
         origin, err_code, err_msg = parse_http_url_origin(probed)
         if err_code is not None or origin is None:
             code = err_code if err_code in ("INVALID_URL_PORT", "URL_USERINFO_FORBIDDEN") else "INVALID_EXPLORE_URL"
-            raise _semantic_error(code, err_msg or "explore category url must be an absolute https:// URL.")
+            raise _semantic_error(code, err_msg or "explore category url must be an absolute http:// or https:// URL.")
         parsed = urlparse(probed)
-        if parsed.scheme.lower() != "https" or not parsed.hostname:
+        if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
             raise _semantic_error(
                 "INVALID_EXPLORE_URL",
-                "explore category url must be an absolute https:// URL.",
+                "explore category url must be an absolute http:// or https:// URL.",
             )
         if parsed.fragment:
             raise _semantic_error(
@@ -827,14 +827,14 @@ class SourceSpec(BaseModel):
             if err_code is not None or origin is None:
                 raise _semantic_error(
                     err_code if err_code in ("INVALID_URL_PORT", "URL_USERINFO_FORBIDDEN") else "INVALID_COVER_ORIGIN",
-                    err_msg or f"allowedCoverOrigins[{idx}] must be an exact https://<host>[:<port>] origin.",
+                    err_msg or f"allowedCoverOrigins[{idx}] must be an exact http:// or https://<host>[:<port>] origin.",
                     field_path=f"allowedCoverOrigins[{idx}]",
                 )
             parsed = urlparse(clean)
-            if parsed.scheme.lower() != "https" or not parsed.hostname or parsed.path or parsed.params or parsed.query or parsed.fragment:
+            if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname or parsed.path or parsed.params or parsed.query or parsed.fragment:
                 raise _semantic_error(
                     "INVALID_COVER_ORIGIN",
-                    f"allowedCoverOrigins[{idx}] must be an exact https://<host>[:<port>] origin without path, query, or fragment.",
+                    f"allowedCoverOrigins[{idx}] must be an exact http:// or https://<host>[:<port>] origin without path, query, or fragment.",
                     field_path=f"allowedCoverOrigins[{idx}]",
                 )
             if origin not in normalized:
@@ -847,12 +847,12 @@ class SourceSpec(BaseModel):
         origin, err_code, err_msg = parse_http_url_origin(v)
         if err_code is not None or origin is None:
             code = err_code if err_code in ("INVALID_URL_PORT", "URL_USERINFO_FORBIDDEN") else "INVALID_BASE_URL"
-            raise _semantic_error(code, err_msg or "baseUrl must be an absolute https:// URL.")
+            raise _semantic_error(code, err_msg or "baseUrl must be an absolute http:// or https:// URL.")
         parsed = urlparse(v)
-        if parsed.scheme.lower() != "https" or not parsed.hostname:
+        if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
             raise _semantic_error(
                 "INVALID_BASE_URL",
-                "baseUrl must be an absolute https:// URL.",
+                "baseUrl must be an absolute http:// or https:// URL.",
             )
         if parsed.query or parsed.fragment:
             raise _semantic_error(

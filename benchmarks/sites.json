@@ -1,0 +1,35 @@
+{
+  "notes": "用户提供的真实小说站基准集。运行: .\\.venv\\Scripts\\python.exe scripts\\benchmark_sites.py --config benchmarks\\sites.json --out data\\benchmark_report.json",
+  "sites": [
+    {
+      "name": "myhuashen.com",
+      "baseUrl": "https://myhuashen.com/",
+      "keyword": "爱",
+      "mode": "auto"
+    },
+    {
+      "name": "m.zyushuwu.com",
+      "baseUrl": "https://m.zyushuwu.com/",
+      "keyword": "爱",
+      "mode": "auto"
+    },
+    {
+      "name": "chunsebooks.net",
+      "baseUrl": "https://chunsebooks.net/",
+      "keyword": "爱",
+      "mode": "auto"
+    },
+    {
+      "name": "tongquet.com",
+      "baseUrl": "https://tongquet.com/",
+      "keyword": "爱",
+      "mode": "auto"
+    },
+    {
+      "name": "7r.jspurl.com",
+      "baseUrl": "https://7r.jspurl.com/",
+      "keyword": "爱",
+      "mode": "auto"
+    }
+  ]
+}

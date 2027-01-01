@@ -490,13 +490,13 @@ def import_legado_book_source(
             )
         )
         base_url = raw_base_url
-    elif not origin.startswith("https://"):
+    elif not origin.startswith(("http://", "https://")):
         diags.append(
             LegadoImportDiagnostic(
                 severity="error",
-                code="NON_HTTPS_URL",
+                code="INVALID_BASE_URL",
                 fieldPath="bookSourceUrl",
-                message="SourceSpec v1 requires https:// baseUrl; upgrade or verify HTTPS support.",
+                message="bookSourceUrl must use http:// or https://.",
                 rawValue=_trunc(raw_base_url),
             )
         )
@@ -745,7 +745,7 @@ def import_legado_book_source(
                 if curl.startswith("/"):
                     curl = base_url.rstrip("/") + curl
                 curl = curl.replace("{{page}}", "{page}")
-                if ctitle and curl.startswith("https://") and origin_of(curl.replace("{page}", "1")) == base_url:
+                if ctitle and curl.startswith(("http://", "https://")) and origin_of(curl.replace("{page}", "1")) == base_url:
                     cats.append({"title": ctitle[:80], "url": curl[:512]})
             e_rt, e_list, _ = _parse_list_rule(rexp.get("bookList"), "ruleExplore.bookList", diags)
             e_title = _parse_field_rule(rexp.get("name"), "ruleExplore.name", diags, is_list_item=True)

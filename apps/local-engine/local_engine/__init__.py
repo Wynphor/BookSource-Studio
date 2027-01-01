@@ -1,5 +1,1 @@
-"""BookSource Studio Local Engine package."""
-
-from .config import EngineConfig, ensure_data_layout
-
-__all__ = ["EngineConfig", "ensure_data_layout"]
+"""BookSource Studio V2 — lean local novel book-source engine."""

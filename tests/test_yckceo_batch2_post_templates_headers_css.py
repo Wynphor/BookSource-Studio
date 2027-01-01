@@ -8,10 +8,9 @@ from typing import Any
 
 import pytest
 
-from adapters.code_novel_reader import CodeNovelReaderAdapter
 from adapters.legado3 import Legado3Adapter
-from core.css_subset import SelectorValidationError, validate_css_selector
 from core import runner
+from core.css_subset import SelectorValidationError, validate_css_selector
 from core.runner import PageSample, render_search_request, render_search_url
 from core.source_spec import validate_source
 from tests.helpers import FIXTURES_DIR
@@ -53,7 +52,6 @@ def test_css_structural_pseudos_allowed_and_unsafe_rejected() -> None:
         with pytest.raises(SelectorValidationError):
             validate_css_selector(bad_sel)
 
-    # End-to-end table header-row skip via :nth-child(n+2)
     raw = _load_valid_spec()
     raw["search"]["listSelector"] = "table.grid tr:nth-child(n+2)"
     raw["search"]["title"] = {"selector": "td:first-child a", "extract": "text", "scope": "item"}
@@ -104,11 +102,6 @@ def test_path_keyword_and_page_templates() -> None:
     assert "{{key}}" in leg_json["searchUrl"]
     assert "{{page}}" in leg_json["searchUrl"]
     assert "{{page}}" in leg_json["exploreUrl"]
-
-    # Code Novel Reader rejects {page} search template explicitly
-    cnr_chk = CodeNovelReaderAdapter().check(spec, "0.7.4")
-    assert not cnr_chk.ok
-    assert any(d.fieldPath == "search.urlTemplate" for d in cnr_chk.diagnostics)
 
 
 def test_legado_post_search_utf8_and_gbk_with_warning() -> None:
@@ -164,23 +157,19 @@ def test_request_headers_allowlist_export_and_rejection() -> None:
     assert exported_headers["Referer"] == "https://fixture.example.test/"
     assert exported_headers["Accept-Language"] == "zh-CN,zh;q=0.9"
 
-    # Code Novel Reader rejects headers explicitly
-    cnr_chk = CodeNovelReaderAdapter().check(spec, "0.7.4")
-    assert not cnr_chk.ok
-    assert any(d.fieldPath == "headers" for d in cnr_chk.diagnostics)
-
-    # Disallowed header key rejected by schema (extra="forbid")
     for bad_key, bad_val in (("cookie", "sid=123"), ("authorization", "Bearer secret")):
         bad = copy.deepcopy(_load_valid_spec())
         bad["headers"] = {bad_key: bad_val}
         assert not validate_source(bad).valid
 
-    # CRLF injection rejected
     bad_crlf = copy.deepcopy(_load_valid_spec())
     bad_crlf["headers"] = {"userAgent": "ok\r\nX-Injected: 1"}
     assert not validate_source(bad_crlf).valid
 
-    # Non-HTTPS referer rejected
+    http_ref = copy.deepcopy(_load_valid_spec())
+    http_ref["headers"] = {"referer": "http://fixture.example.test/"}
+    assert validate_source(http_ref).valid
+
     bad_ref = copy.deepcopy(_load_valid_spec())
-    bad_ref["headers"] = {"referer": "http://fixture.example.test/"}
+    bad_ref["headers"] = {"referer": "ftp://fixture.example.test/"}
     assert not validate_source(bad_ref).valid

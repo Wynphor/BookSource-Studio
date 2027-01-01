@@ -3025,6 +3025,18 @@ def _build_chain_result(
     )
 
 
+def _sample_matches_url(sample: PageSample | None, target_url: str | None) -> bool:
+    """Return True if target_url matches either the sample's final pageUrl or original requestedUrl."""
+    if sample is None or not target_url:
+        return False
+    norm_target = _normalize_url_for_compare(str(target_url))
+    if _normalize_url_for_compare(sample.pageUrl) == norm_target:
+        return True
+    if sample.requestedUrl and _normalize_url_for_compare(sample.requestedUrl) == norm_target:
+        return True
+    return False
+
+
 def _validate_search_sample_continuity(
     search_sample: PageSample | None,
     rendered_req: RenderedSearchRequest,
@@ -3033,11 +3045,7 @@ def _validate_search_sample_continuity(
 ) -> bool:
     """Verify URL, HTTP method, and POST body digest continuity between rendered search request and bound sample."""
     effective_url = (search_sample.requestedUrl or search_sample.pageUrl) if search_sample else None
-    if (
-        search_sample is None
-        or not effective_url
-        or _normalize_url_for_compare(effective_url) != _normalize_url_for_compare(rendered_req.url)
-    ):
+    if search_sample is None or not _sample_matches_url(search_sample, rendered_req.url):
         found_url = effective_url or "missing"
         all_diags.append(
             Diagnostic(
@@ -3140,7 +3148,7 @@ def _execute_detail_toc_content(
     toc_url = detail_res.extracted.get("resolvedTocUrl")
     toc_field_path = "detail.tocUrl" if detail_res.extracted.get("tocUrl") else "detail"
     toc_sample = toc_sample_resolver(str(toc_url or ""))
-    if not toc_url or toc_sample is None or _normalize_url_for_compare(toc_sample.pageUrl) != _normalize_url_for_compare(str(toc_url)):
+    if not toc_url or not _sample_matches_url(toc_sample, str(toc_url)):
         found_url = toc_sample.pageUrl if toc_sample else "missing"
         all_diags.append(
             Diagnostic(
@@ -3187,8 +3195,7 @@ def _execute_detail_toc_content(
     verified_page_idx = chapter_page_indices[0] if chapter_page_indices else 1
     matched_content = bool(
         first_chapter_url
-        and content_sample is not None
-        and _normalize_url_for_compare(content_sample.pageUrl) == _normalize_url_for_compare(str(first_chapter_url))
+        and _sample_matches_url(content_sample, str(first_chapter_url))
     )
 
     if (
@@ -3197,12 +3204,11 @@ def _execute_detail_toc_content(
         and toc_res.tocPagination.pagesMerged >= 2
     ):
         if content_sample is not None:
-            norm_bound = _normalize_url_for_compare(content_sample.pageUrl)
             for idx, ch in enumerate(toc_res.extracted):
                 if chapter_page_indices[idx] < 2:
                     continue
                 cu = ch.get("chapterUrl")
-                if cu and _normalize_url_for_compare(str(cu)) == norm_bound:
+                if cu and _sample_matches_url(content_sample, str(cu)):
                     verified_chapter_idx = idx
                     verified_chapter = ch
                     verified_chapter_url = str(cu)
@@ -3217,7 +3223,7 @@ def _execute_detail_toc_content(
                 if not cu:
                     continue
                 cand_sample, cand_cont = content_sample_resolver(str(cu))
-                if cand_sample is not None and _normalize_url_for_compare(cand_sample.pageUrl) == _normalize_url_for_compare(str(cu)):
+                if _sample_matches_url(cand_sample, str(cu)):
                     content_sample = cand_sample
                     continuation_samples = cand_cont
                     verified_chapter_idx = idx
@@ -3348,7 +3354,7 @@ def test_chain_by_stage(
     first_hit = search_res.extracted[0]
     detail_url = first_hit.get("bookUrl")
     detail_sample = samples_by_stage.get("detail")
-    if not detail_url or detail_sample is None or _normalize_url_for_compare(detail_sample.pageUrl) != _normalize_url_for_compare(str(detail_url)):
+    if not detail_url or not _sample_matches_url(detail_sample, str(detail_url)):
         found_url = detail_sample.pageUrl if detail_sample else "missing"
         all_diags.append(
             Diagnostic(
@@ -3444,7 +3450,7 @@ def test_book_chain_by_stage(
         )
 
     detail_sample = samples_by_stage.get("detail")
-    if detail_sample is None or _normalize_url_for_compare(detail_sample.pageUrl) != _normalize_url_for_compare(clean_book_url):
+    if not _sample_matches_url(detail_sample, clean_book_url):
         found_url = detail_sample.pageUrl if detail_sample else "missing"
         all_diags.append(
             Diagnostic(

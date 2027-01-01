@@ -101,10 +101,8 @@ class AdapterRegistry:
 
 
 def build_default_registry() -> AdapterRegistry:
-    from .code_novel_reader import CodeNovelReaderAdapter
     from .legado3 import Legado3Adapter
 
     registry = AdapterRegistry()
     registry.register(Legado3Adapter())
-    registry.register(CodeNovelReaderAdapter())
     return registry

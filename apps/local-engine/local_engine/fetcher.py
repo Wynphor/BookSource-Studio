@@ -1,970 +1,1144 @@
-"""Controlled HTTP and Playwright dynamic page fetchers with boundary enforcement."""
+"""Proxy- & real-site-friendly HTTP + Playwright fetcher and 4-stage auto-crawler."""
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
-import ssl
-import time
+import json
+import re
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Literal
-from urllib.parse import urljoin
+from pathlib import Path
+from typing import Any, Literal
+from urllib.parse import urljoin, urlparse
 
-import httpcore
 import httpx
-from playwright.async_api import Frame, Page, Response, Route
+from bs4 import BeautifulSoup
+from playwright.async_api import async_playwright
 
-from core.css_subset import parse_http_url_origin
+from core import runner
+from core.heuristics import suggest_full_spec
+from core.runner import PageSample
+from core.source_spec import SourceSpec, validate_source
 
-from .browser_profile import DedicatedProfileManager
-from .security import (
-    EngineAppError,
-    TargetUrlPolicy,
-    extract_safe_net_error_code,
-    sanitize_text_urls,
-    sanitize_url_for_diagnostics,
+FetchMode = Literal["auto", "http", "browser"]
+
+DEFAULT_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
+_META_CHARSET_RE = re.compile(rb'<meta[^>]+charset=["\']?\s*([A-Za-z0-9._-]+)', re.IGNORECASE)
+_META_CT_RE = re.compile(
+    rb'<meta[^>]+http-equiv=["\']?content-type["\']?[^>]+content=["\'][^"\']*charset=([A-Za-z0-9._-]+)',
+    re.IGNORECASE,
+)
+_JS_CHALLENGE_MARKERS = (
+    "just a moment",
+    "cf-browser-verification",
+    "__cf_chl",
+    "challenge-platform",
+    "enable javascript",
+    "checking your browser",
+    "window.location.href",
+    "window.location.replace",
+)
+_SEARCH_INPUT_NAMES = ("q", "kw", "key", "keyword", "searchkey", "searchword", "word", "wd", "s", "title", "name")
+
+
+class AntiBotChallengeError(RuntimeError):
+    """Raised when an HTTP response is clearly gated by Cloudflare/CAPTCHA (never auto-bypassed)."""
+
+
+@dataclass
+class FetchedPage:
+    url: str
+    final_url: str
+    status_code: int
+    text: str
+    byte_size: int
+    sha256: str
+    charset: str
+    sample_format: Literal["html", "json"]
+    fetch_mode: Literal["http", "browser"]
+    request_method: str = "GET"
+    request_body_sha256: str | None = None
+    notes: list[str] = field(default_factory=list)
+
+
+def safe_profile_dir(profiles_root: Path, url: str) -> Path:
+    host = (urlparse(url).hostname or "default").lower()
+    safe = re.sub(r"[^a-z0-9._-]+", "_", host).strip("_") or "default"
+    path = profiles_root / safe
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _normalize_charset_name(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    low = raw.strip().lower().strip("\"'")
+    if low in ("utf-8", "utf8"):
+        return "utf-8"
+    if low in ("gbk", "gb2312", "gb18030", "cp936"):
+        return "gbk"
+    return None
+
+
+def decode_response_bytes(
+    raw: bytes,
+    *,
+    requested_charset: str = "auto",
+    content_type: str | None = None,
+) -> tuple[str, str, Literal["html", "json"]]:
+    """Decode bytes cleanly with explicit charset, header/meta sniffing, and JSON detection."""
+    ct_low = (content_type or "").lower()
+    req_norm = _normalize_charset_name(requested_charset)
+
+    chosen: str | None = req_norm
+    if chosen is None and content_type:
+        m = re.search(r"charset=([A-Za-z0-9._-]+)", ct_low)
+        if m:
+            chosen = _normalize_charset_name(m.group(1))
+    if chosen is None:
+        head = raw[:4096]
+        m = _META_CHARSET_RE.search(head) or _META_CT_RE.search(head)
+        if m:
+            chosen = _normalize_charset_name(m.group(1).decode("ascii", errors="ignore"))
+
+    if chosen == "gbk":
+        text = raw.decode("gb18030", errors="replace")
+        final_charset = "gbk"
+    elif chosen == "utf-8":
+        text = raw.decode("utf-8", errors="replace")
+        final_charset = "utf-8"
+    else:
+        try:
+            text = raw.decode("utf-8", errors="strict")
+            final_charset = "utf-8"
+        except UnicodeDecodeError:
+            text = raw.decode("gb18030", errors="replace")
+            final_charset = "gbk"
+
+    stripped = text.lstrip()
+    is_json = "application/json" in ct_low or ct_low.endswith("+json")
+    if not is_json and stripped.startswith(("{", "[")):
+        try:
+            json.loads(stripped)
+            is_json = True
+        except json.JSONDecodeError:
+            is_json = False
+
+    return text, final_charset, ("json" if is_json else "html")
+
+
+_ANTI_BOT_CHALLENGE_MARKERS = (
+    "just a moment",
+    "cf-browser-verification",
+    "__cf_chl",
+    "challenge-platform",
+    "turnstile",
+    "verify you are human",
+    "checking your browser",
+)
+_BOOK_LINK_PATH_RE = re.compile(r"/(?:book|info|novel|b|read|ebooks)/[^/?#]{1,80}", re.IGNORECASE)
+
+
+def is_anti_bot_challenge(status_code: int, text: str) -> bool:
+    """Return True when the HTTP response is clearly a Cloudflare/CAPTCHA anti-bot challenge."""
+    head = (text or "")[:6000].lower()
+    if any(m in head for m in _ANTI_BOT_CHALLENGE_MARKERS):
+        return True
+    if status_code in (403, 503) and ("cloudflare" in head or "captcha" in head):
+        return True
+    if status_code == 202 and len(head.strip()) < 1500 and (
+        "probe.js" in head or ("<script" in head and "<body></body>" in re.sub(r"\s+", "", head))
+    ):
+        return True
+    return False
+
+
+_EXPLORE_SKIP_PATHS = (
+    "/info/",
+    "/book/",
+    "/reader/",
+    "/read/",
+    "/chapter/",
+    "/search",
+    "/login",
+    "/register",
+    "/user",
+    "/account",
+    "/history",
+    "/bookshelf",
+    "/mybook",
+    "/shelf",
+    "/about",
+    "/privacy",
+    "/terms",
+    "/dmca",
+    "/contact",
+    "/help",
+)
+_EXPLORE_GOOD_PATH_HINTS = (
+    "category",
+    "cat",
+    "sort",
+    "class",
+    "rank",
+    "top",
+    "list",
+    "finish",
+    "complete",
+    "type",
+    "tag",
+    "quanben",
+    "wanjie",
+    "fenlei",
+    "paihang",
+    "shuku",
+    "library",
+    "catalog",
+    "all",
+    "hot",
+    "new",
+)
+_EXPLORE_GOOD_TITLE_HINTS = (
+    "排行",
+    "榜单",
+    "完结",
+    "完本",
+    "分类",
+    "书库",
+    "全部",
+    "最新",
+    "热门",
+    "精选",
+    "推荐",
+    "玄幻",
+    "都市",
+    "言情",
+    "仙侠",
+    "科幻",
+    "悬疑",
+    "同人",
+    "短篇",
+    "长篇",
+    "轻小说",
 )
 
 
-def _decode_html_bytes(raw: bytes, response_encoding: str = "utf-8") -> tuple[str, Literal["utf-8", "gbk"], int]:
-    """Decode raw HTML response bytes using explicit UTF-8 or GBK (WHATWG gb18030 superset)."""
-    clean = (response_encoding or "utf-8").strip().lower()
-    if clean in ("utf-8", "utf8"):
-        normalized: Literal["utf-8", "gbk"] = "utf-8"
-        codec = "utf-8"
-    elif clean in ("gbk", "gb2312", "gb18030", "cp936"):
-        normalized = "gbk"
-        codec = "gb18030"
-    else:
-        raise EngineAppError(
-            422,
-            "UNSUPPORTED_RESPONSE_ENCODING",
-            f"Unsupported response encoding '{response_encoding}'. Expected 'utf-8' or 'gbk'.",
-            field_path="responseEncoding",
-            step="response_decode",
-            category="validation_error",
-            recovery_hint="响应解码仅支持 'utf-8' 或 'gbk'，请检查规则或采集参数中的编码设置。",
-        )
-    html = raw.decode(codec, errors="replace")
-    return html, normalized, html.count("\ufffd")
+def extract_explore_nav_links(base_url: str, home_html: str, *, max_links: int = 30) -> list[dict[str, str]]:
+    """Extract likely same-origin category/ranking/list navigation links from homepage HTML."""
+    soup = BeautifulSoup(home_html, "lxml")
+    base_parsed = urlparse(base_url)
+    base_origin = f"{base_parsed.scheme.lower()}://{base_parsed.netloc.lower()}"
+    base_clean = base_url.split("#")[0].rstrip("/")
+
+    scored: dict[str, tuple[int, str]] = {}
+    for a in soup.find_all("a", href=True):
+        raw_href = str(a["href"]).strip()
+        if not raw_href or raw_href.startswith(("javascript:", "#", "mailto:", "tel:")):
+            continue
+        title = re.sub(r"\s+", " ", a.get_text(" ", strip=True)).strip()
+        if not title or len(title) > 16:
+            continue
+        if any(tok in title for tok in ("::", "&&", "\r", "\n")):
+            continue
+        full = urljoin(base_url, raw_href).split("#")[0]
+        parsed = urlparse(full)
+        if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+            continue
+        origin = f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
+        if origin != base_origin:
+            continue
+        if full.rstrip("/") == base_clean:
+            continue
+        path_low = (parsed.path or "/").lower()
+        if any(skip in path_low for skip in _EXPLORE_SKIP_PATHS):
+            continue
+        if path_low.endswith((".jpg", ".jpeg", ".png", ".webp", ".gif", ".css", ".js", ".ico")):
+            continue
+
+        score = 0
+        if any(h in path_low for h in _EXPLORE_GOOD_PATH_HINTS):
+            score += 4
+        if any(h in title for h in _EXPLORE_GOOD_TITLE_HINTS):
+            score += 3
+        if a.find_parent(("nav", "header")) is not None:
+            score += 2
+        if parsed.query:
+            score -= 1
+        if score <= 0:
+            continue
+        prev = scored.get(full)
+        if prev is None or score > prev[0]:
+            scored[full] = (score, title)
+
+    ordered = sorted(scored.items(), key=lambda kv: (-kv[1][0], kv[0]))
+    return [{"title": title, "url": url} for url, (_score, title) in ordered[:max_links]]
 
 
-def _normalize_allowed_origins(
-    allowed_origins: Iterable[str] | None,
-) -> frozenset[str] | None:
-    if allowed_origins is None:
+def detect_spa_redirect_shell(
+    requested_url: str,
+    final_url: str,
+    html: str,
+    js_texts: list[str] | None = None,
+) -> dict[str, str] | None:
+    """Detect Hash SPA empty shells, cross-origin rotating mirror redirects, and obfuscated JS crypto shells."""
+    req_host = (urlparse(requested_url).hostname or "").lower().removeprefix("www.")
+    fin_host = (urlparse(final_url).hostname or "").lower().removeprefix("www.")
+    stripped_html = (html or "").strip()
+    html_low = stripped_html.lower()
+
+    # 1. Cross-origin redirect into a Hash SPA or tiny shell page
+    if req_host and fin_host and req_host != fin_host and ("#/" in final_url or len(stripped_html) < 3000):
+        return {
+            "code": "CROSS_ORIGIN_HASH_SPA",
+            "message": f"页面跨域跳转到 {final_url}（疑似轮换镜像/SPA 壳站），声明式书源无法稳定直连。",
+        }
+
+    # 2. Empty Hash SPA shell on same origin
+    soup = BeautifulSoup(stripped_html, "lxml") if stripped_html else None
+    inline_scripts: list[str] = []
+    vis_len = 0
+    if soup is not None:
+        for sc in soup.find_all("script"):
+            if not sc.get("src") and sc.string:
+                inline_scripts.append(sc.string)
+        body_clone = BeautifulSoup(stripped_html, "lxml")
+        for tag in body_clone.find_all(["script", "style", "noscript"]):
+            tag.decompose()
+        vis_len = len(body_clone.get_text(" ", strip=True))
+
+    if "#/" in final_url and vis_len < 300:
+        return {
+            "code": "HASH_SPA_SHELL",
+            "message": "页面为纯前端 Hash SPA（#/...），服务端未返回正文或列表 HTML。",
+        }
+
+    if (
+        len(stripped_html) < 3000
+        and vis_len < 150
+        and "<script" in html_low
+        and any(m in html_low for m in ('id="app"', "id='app'", 'id="root"', "id='root'", 'href="/#/', "read.js"))
+    ):
+        return {
+            "code": "HASH_SPA_SHELL",
+            "message": "页面仅返回极简前端空壳 HTML，真实内容依赖 JS 动态渲染。",
+        }
+
+    # 3. Inspect inline + fetched JS for mirror-rotating SPA search or obfuscated CryptoJS
+    combined = "\n".join(inline_scripts + [t for t in (js_texts or []) if t])
+    if combined:
+        comb_low = combined.lower()
+        if ("getsite" in comb_low and "#/search" in comb_low) or re.search(
+            r"location\.href\s*=\s*['\"]https?://[^'\"]+/#/search",
+            combined,
+            re.IGNORECASE,
+        ):
+            return {
+                "code": "SPA_REDIRECT_SHELL",
+                "message": "站点脚本将搜索/阅读跳转至外部轮换镜像的 Hash SPA 壳站（如 bqg 镜像群），不适合做声明式书源。",
+            }
+        if (
+            "cryptojs" in comb_low
+            and ("aes" in comb_low or "md5" in comb_low)
+            and len(re.findall(r"_0x[0-9a-f]{4,}", combined, re.IGNORECASE)) >= 5
+        ):
+            return {
+                "code": "OBFUSCATED_JS_CRYPTO_SHELL",
+                "message": "站点脚本包含混淆加密逻辑（CryptoJS AES/MD5 + JS Obfuscator），无法用声明式规则解析。",
+            }
+
+    return None
+
+
+def _pick_book_link_from_homepage(base_url: str, home_html: str) -> str | None:
+    """Fallback when homepage has no search <form>: find the first likely same-origin book detail link."""
+    soup = BeautifulSoup(home_html, "lxml")
+    base_host = (urlparse(base_url).hostname or "").lower()
+    for a in soup.find_all("a", href=True):
+        href = str(a["href"]).strip()
+        if not href or href.startswith(("javascript:", "#", "mailto:")):
+            continue
+        target = urljoin(base_url, href).split("#")[0]
+        parsed = urlparse(target)
+        if parsed.scheme.lower() not in ("http", "https"):
+            continue
+        if (parsed.hostname or "").lower() != base_host:
+            continue
+        if _BOOK_LINK_PATH_RE.search(parsed.path):
+            return target
+    return None
+
+
+def _needs_browser_fallback(status_code: int, text: str, sample_format: str) -> str | None:
+    if sample_format == "json" and 200 <= status_code < 300:
         return None
-    normalized: set[str] = set()
-    for raw in allowed_origins:
-        origin, err_code, _err_msg = parse_http_url_origin(raw)
-        if err_code is None and origin is not None:
-            normalized.add(origin)
-    return frozenset(normalized)
+    if status_code in (403, 429, 503, 520, 521, 522):
+        return f"HTTP {status_code}"
+    stripped = text.strip()
+    if len(stripped) < 400:
+        low = stripped.lower()
+        if any(m in low for m in _JS_CHALLENGE_MARKERS):
+            return "JS challenge / redirect detected"
+        if not stripped or ("<html" not in low and "<body" not in low and "<div" not in low):
+            return f"Tiny/empty response ({len(stripped)} chars)"
+    low_head = stripped[:4000].lower()
+    if "just a moment" in low_head or "cf-browser-verification" in low_head or "__cf_chl" in low_head:
+        return "Cloudflare/anti-bot challenge page"
+    return None
 
 
-def _assert_origin_allowed(
+def _build_request_headers(extra_headers: dict[str, str] | None = None, referer: str | None = None) -> dict[str, str]:
+    headers = {
+        "User-Agent": DEFAULT_UA,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.8,*/*;q=0.7",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+    }
+    if referer:
+        headers["Referer"] = referer
+    if extra_headers:
+        for k, v in extra_headers.items():
+            if k and v:
+                headers[str(k)] = str(v)
+    return headers
+
+
+def _load_profile_cookies_sync(profiles_root: Path, url: str) -> dict[str, str]:
+    """Read optional exported cookie cache saved after interactive browser login."""
+    pdir = safe_profile_dir(profiles_root, url)
+    cookie_file = pdir / "cookies.json"
+    if not cookie_file.is_file():
+        return {}
+    try:
+        items = json.loads(cookie_file.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    host = (urlparse(url).hostname or "").lower()
+    jar: dict[str, str] = {}
+    if isinstance(items, list):
+        for c in items:
+            if not isinstance(c, dict):
+                continue
+            domain = str(c.get("domain") or "").lstrip(".").lower()
+            if not domain or host == domain or host.endswith("." + domain):
+                name = c.get("name")
+                val = c.get("value")
+                if name and val is not None:
+                    jar[str(name)] = str(val)
+    return jar
+
+
+async def fetch_with_http(
     url: str,
-    allowed_origins: frozenset[str] | None,
     *,
-    is_redirect: bool,
-    from_url: str | None = None,
-) -> None:
-    if allowed_origins is None:
-        return
-    step = "redirect_origin_check" if is_redirect else "origin_policy_check"
-    origin, err_code, err_msg = parse_http_url_origin(url)
-    if err_code is not None or origin is None:
-        raise EngineAppError(
-            403,
-            err_code or "INVALID_URL",
-            err_msg or f"Target URL '{sanitize_url_for_diagnostics(url)}' has an invalid origin.",
-            field_path="url",
-            step=step,
-            category="address_policy_rejected",
-            recovery_hint="目标 URL 缺少有效来源，请核对网址或改用人工粘贴/上传 HTML。",
+    method: str = "GET",
+    form_data: dict[str, str] | None = None,
+    charset: str = "auto",
+    timeout: float = 15.0,
+    verify_ssl: bool = True,
+    headers: dict[str, str] | None = None,
+    referer: str | None = None,
+    profiles_root: Path | None = None,
+) -> FetchedPage:
+    """Fetch page via httpx honoring system proxy / VPN Fake-IP (trust_env=True)."""
+    req_method = method.upper()
+    req_headers = _build_request_headers(headers, referer=referer)
+    cookies = _load_profile_cookies_sync(profiles_root, url) if profiles_root else {}
+    body_bytes: bytes | None = None
+    body_sha: str | None = None
+    if req_method == "POST" and form_data is not None:
+        from urllib.parse import urlencode
+
+        enc = "gb18030" if _normalize_charset_name(charset) == "gbk" else "utf-8"
+        encoded_pairs = [(k, v.encode(enc, errors="replace")) for k, v in form_data.items()]
+        body_bytes = urlencode(encoded_pairs).encode("ascii")
+        body_sha = hashlib.sha256(body_bytes).hexdigest()
+        req_headers.setdefault("Content-Type", f"application/x-www-form-urlencoded; charset={'gbk' if enc == 'gb18030' else 'utf-8'}")
+
+    async with httpx.AsyncClient(
+        follow_redirects=True,
+        trust_env=True,
+        verify=verify_ssl,
+        timeout=httpx.Timeout(timeout),
+        cookies=cookies or None,
+    ) as client:
+        resp = await client.request(req_method, url, headers=req_headers, content=body_bytes)
+        raw = resp.content
+        text, final_charset, sample_format = decode_response_bytes(
+            raw,
+            requested_charset=charset,
+            content_type=resp.headers.get("content-type"),
         )
-    if origin in allowed_origins:
-        return
-    sorted_origins = sorted(allowed_origins)
-    if is_redirect:
-        raise EngineAppError(
-            403,
-            "DISALLOWED_REDIRECT_ORIGIN",
-            (
-                f"Redirect target origin '{origin}' is not in stage allowed origins "
-                f"({', '.join(sorted_origins)})."
-            ),
-            field_path="url",
-            step=step,
-            category="address_policy_rejected",
-            recovery_hint="重定向跳转到了未声明的第三方来源，本地引擎已在发起连接前拦截。请核对搜索/跳转配置，或在下方改用人工粘贴/上传 HTML。",
-            details={
-                "fromUrl": sanitize_url_for_diagnostics(from_url),
-                "toUrl": sanitize_url_for_diagnostics(url),
-                "targetOrigin": origin,
-                "allowedOrigins": sorted_origins,
-            },
+        utf8_raw = text.encode("utf-8")
+        return FetchedPage(
+            url=url,
+            final_url=str(resp.url),
+            status_code=resp.status_code,
+            text=text,
+            byte_size=len(utf8_raw),
+            sha256=hashlib.sha256(utf8_raw).hexdigest(),
+            charset=final_charset,
+            sample_format=sample_format,
+            fetch_mode="http",
+            request_method=req_method,
+            request_body_sha256=body_sha,
         )
-    raise EngineAppError(
-        403,
-        "DISALLOWED_TARGET_ORIGIN",
-        (
-            f"Target origin '{origin}' is not in stage allowed origins "
-            f"({', '.join(sorted_origins)})."
-        ),
-        field_path="url",
-        step=step,
-        category="address_policy_rejected",
-        recovery_hint="目标地址来源不在当前阶段允许列表中（跨域搜索需先显式声明 search.allowedOrigin；详情/目录/正文阶段仅允许站源同源）。请检查规则配置，或在下方改用人工粘贴/上传 HTML。",
-        details={
-            "url": sanitize_url_for_diagnostics(url),
-            "targetOrigin": origin,
-            "allowedOrigins": sorted_origins,
-        },
+
+
+async def fetch_with_browser(
+    url: str,
+    *,
+    profiles_root: Path,
+    timeout: float = 25.0,
+    wait_ms: int = 1200,
+    browser_channel: str | None = None,
+) -> FetchedPage:
+    """Fetch page with persistent Playwright Chromium profile (headless)."""
+    profile_dir = safe_profile_dir(profiles_root, url)
+    launch_kwargs: dict[str, Any] = {
+        "user_data_dir": str(profile_dir),
+        "headless": True,
+        "viewport": {"width": 1280, "height": 800},
+        "user_agent": DEFAULT_UA,
+    }
+    if browser_channel:
+        launch_kwargs["channel"] = browser_channel
+
+    async with async_playwright() as pw:
+        try:
+            ctx = await pw.chromium.launch_persistent_context(**launch_kwargs)
+        except Exception as exc:
+            if browser_channel is None and "Executable doesn't exist" in str(exc):
+                launch_kwargs["channel"] = "chrome"
+                ctx = await pw.chromium.launch_persistent_context(**launch_kwargs)
+            else:
+                raise
+        try:
+            page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+            resp = await page.goto(url, wait_until="domcontentloaded", timeout=int(timeout * 1000))
+            if wait_ms > 0:
+                await page.wait_for_timeout(wait_ms)
+            html = await page.content()
+            final_url = page.url
+            status = resp.status if resp is not None else 200
+            # Persist cookies snapshot for httpx reuse
+            try:
+                cookies = await ctx.cookies()
+                (profile_dir / "cookies.json").write_text(
+                    json.dumps(cookies, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+            except Exception:
+                pass
+        finally:
+            await ctx.close()
+
+    utf8_raw = html.encode("utf-8")
+    return FetchedPage(
+        url=url,
+        final_url=final_url,
+        status_code=status,
+        text=html,
+        byte_size=len(utf8_raw),
+        sha256=hashlib.sha256(utf8_raw).hexdigest(),
+        charset="utf-8",
+        sample_format="html",
+        fetch_mode="browser",
+        request_method="GET",
     )
 
 
-def _build_origin_redirect_hop(
-    from_url: str,
-    to_url: str,
+async def fetch_page(
+    url: str,
     *,
-    status: int,
-    from_method: Literal["GET", "POST"],
-    to_method: Literal["GET", "POST"],
-    body_preserved: bool,
+    mode: FetchMode = "auto",
+    method: str = "GET",
+    form_data: dict[str, str] | None = None,
+    charset: str = "auto",
+    timeout: float = 15.0,
+    verify_ssl: bool = True,
+    headers: dict[str, str] | None = None,
+    referer: str | None = None,
+    profiles_root: Path,
+    browser_channel: str | None = None,
+) -> FetchedPage:
+    """Smart fetcher: HTTP first, auto-falling back to Playwright when blocked or JS-gated."""
+    if mode == "browser":
+        return await fetch_with_browser(
+            url,
+            profiles_root=profiles_root,
+            timeout=max(timeout, 25.0),
+            browser_channel=browser_channel,
+        )
+
+    http_err: str | None = None
+    try:
+        res = await fetch_with_http(
+            url,
+            method=method,
+            form_data=form_data,
+            charset=charset,
+            timeout=timeout,
+            verify_ssl=verify_ssl,
+            headers=headers,
+            referer=referer,
+            profiles_root=profiles_root,
+        )
+        if mode == "http" or method.upper() == "POST":
+            return res
+        if is_anti_bot_challenge(res.status_code, res.text):
+            raise AntiBotChallengeError(
+                f"Blocked by Cloudflare/CAPTCHA/WAF anti-bot challenge (HTTP {res.status_code}); "
+                "open manually in browser or paste HTML."
+            )
+        reason = _needs_browser_fallback(res.status_code, res.text, res.sample_format)
+        if reason is None:
+            return res
+        http_err = reason
+    except AntiBotChallengeError:
+        raise
+    except Exception as exc:
+        if mode == "http" or method.upper() == "POST":
+            raise
+        http_err = f"HTTP error: {exc}"
+
+    # Fallback to headless Playwright browser
+    try:
+        b_res = await fetch_with_browser(
+            url,
+            profiles_root=profiles_root,
+            timeout=max(timeout, 25.0),
+            browser_channel=browser_channel,
+        )
+        b_res.notes.append(f"Auto fallback to browser ({http_err})")
+        return b_res
+    except Exception as browser_exc:
+        raise RuntimeError(f"HTTP failed ({http_err}) and browser fallback failed ({browser_exc})") from browser_exc
+
+
+async def open_interactive_browser(
+    url: str,
+    *,
+    profiles_root: Path,
+    browser_channel: str | None = None,
 ) -> dict[str, Any]:
-    """Build an origin-only sanitized redirect observation (zero path/query/userinfo)."""
-    from_origin, from_err, _ = parse_http_url_origin(from_url)
-    to_origin, to_err, _ = parse_http_url_origin(to_url)
-    safe_from = from_origin if (from_err is None and from_origin is not None) else "[redacted-origin]"
-    safe_to = to_origin if (to_err is None and to_origin is not None) else "[redacted-origin]"
-    return {
-        "fromOrigin": safe_from,
-        "toOrigin": safe_to,
-        "fromUrl": safe_from,
-        "toUrl": safe_to,
-        "status": int(status),
-        "fromMethod": from_method,
-        "toMethod": to_method,
-        "bodyPreserved": bool(body_preserved),
+    """Open a visible persistent Chromium window for user login / captcha; save cookies on close."""
+    profile_dir = safe_profile_dir(profiles_root, url)
+    launch_kwargs: dict[str, Any] = {
+        "user_data_dir": str(profile_dir),
+        "headless": False,
+        "viewport": {"width": 1280, "height": 840},
     }
+    if browser_channel:
+        launch_kwargs["channel"] = browser_channel
 
-
-@dataclass(slots=True)
-class FetchResult:
-    final_url: str
-    status_code: int
-    html: str
-    byte_size: int
-    mode: str  # "http" | "playwright"
-    blocked_subresources: list[str] = field(default_factory=list)
-    observed_redirects: list[dict[str, Any]] = field(default_factory=list)
-    decoded_charset: str = "utf-8"
-    replacement_count: int = 0
-    response_content_type: str | None = None
-    request_method: str = "GET"
-    request_body_sha256: str | None = None
-
-
-class PolicyEnforcingNetworkBackend(httpcore.AsyncNetworkBackend):
-    """Network backend that validates and pins actual TCP connections to policy-approved IPs within deadline."""
-
-    def __init__(
-        self,
-        policy: TargetUrlPolicy,
-        inner: httpcore.AsyncNetworkBackend | None = None,
-        *,
-        deadline: float | None = None,
-    ) -> None:
-        self.policy = policy
-        self.inner = inner or httpcore.AnyIOBackend()
-        self.deadline = deadline
-
-    def _remaining(self) -> float | None:
-        if self.deadline is None:
-            return None
-        rem = self.deadline - time.monotonic()
-        if rem <= 0:
-            raise EngineAppError(
-                504,
-                "FETCH_TIMEOUT",
-                "HTTP fetch exceeded total timeout budget.",
-                field_path="url",
-                step="tcp_connect",
-                category="timeout",
-                recovery_hint="建立连接前已超过总超时预算。请稍后重试，或改用人工粘贴/上传 HTML。",
-            )
-        return rem
-
-    async def connect_tcp(
-        self,
-        host: str,
-        port: int,
-        timeout: float | None = None,
-        local_address: str | None = None,
-        socket_options: Iterable[httpcore._backends.base.SOCKET_OPTION] | None = None,
-    ) -> httpcore.AsyncNetworkStream:
-        rem = self._remaining()
-        validated_ips = await self.policy.resolve_and_validate_endpoints_async(
-            host,
-            port,
-            timeout=rem,
-            step="tcp_connect_policy_check",
-        )
-        last_exc: Exception | None = None
-        for ip in validated_ips:
-            rem = self._remaining()
-            effective_timeout = timeout
-            if rem is not None:
-                effective_timeout = rem if timeout is None else min(timeout, rem)
-            try:
-                coro = self.inner.connect_tcp(
-                    ip,
-                    port,
-                    timeout=effective_timeout,
-                    local_address=local_address,
-                    socket_options=socket_options,
-                )
-                if rem is not None:
-                    return await asyncio.wait_for(coro, timeout=rem)
-                return await coro
-            except TimeoutError as exc:
-                raise EngineAppError(
-                    504,
-                    "FETCH_TIMEOUT",
-                    "TCP connection exceeded total timeout budget.",
-                    field_path="url",
-                    step="tcp_connect",
-                    category="timeout",
-                    recovery_hint="TCP 连接超时。请检查目标站可达性或改用人工粘贴/上传 HTML。",
-                ) from exc
-            except Exception as exc:
-                last_exc = exc
-        assert last_exc is not None
-        raise last_exc
-
-    async def connect_unix_socket(
-        self,
-        path: str,
-        timeout: float | None = None,
-        socket_options: Iterable[httpcore._backends.base.SOCKET_OPTION] | None = None,
-    ) -> httpcore.AsyncNetworkStream:
-        raise EngineAppError(403, "UNIX_SOCKET_FORBIDDEN", "Unix domain sockets are forbidden for outbound fetch.")
-
-    async def sleep(self, seconds: float) -> None:
-        await self.inner.sleep(seconds)
-
-
-class HttpFetcher:
-    """Static HTTP fetcher enforcing TLS verification, pinned egress IP, unified deadline, redirect policy, size cap, and cancel."""
-
-    def __init__(
-        self,
-        policy: TargetUrlPolicy,
-        *,
-        max_bytes: int = 2 * 1024 * 1024,
-        timeout_seconds: float = 10.0,
-        max_redirects: int = 5,
-        tls_verify: bool | ssl.SSLContext | str = True,
-        network_backend: httpcore.AsyncNetworkBackend | None = None,
-    ) -> None:
-        self.policy = policy
-        self.max_bytes = max_bytes
-        self.timeout_seconds = timeout_seconds
-        self.max_redirects = max_redirects
-        self.tls_verify = tls_verify
-        self._cached_ssl_context = ssl.create_default_context() if tls_verify is True else tls_verify
-        self._inner_backend = network_backend
-
-    def _build_transport(self, deadline: float | None = None) -> httpx.AsyncHTTPTransport:
-        transport = httpx.AsyncHTTPTransport(verify=self._cached_ssl_context, trust_env=False)
-        ssl_context = getattr(transport._pool, "_ssl_context", None)
-        enforcing_backend = PolicyEnforcingNetworkBackend(self.policy, self._inner_backend, deadline=deadline)
-        transport._pool = httpcore.AsyncConnectionPool(
-            ssl_context=ssl_context,
-            network_backend=enforcing_backend,
-        )
-        return transport
-
-    @staticmethod
-    def _remaining_budget(deadline: float, *, step: str = "http_response") -> float:
-        rem = deadline - time.monotonic()
-        if rem <= 0:
-            raise EngineAppError(
-                504,
-                "FETCH_TIMEOUT",
-                "HTTP fetch exceeded total timeout budget.",
-                field_path="url",
-                step=step,
-                category="timeout",
-                recovery_hint="请求总耗时超出超时限制。请确认站点可达性或稍后重试，也可改用人工粘贴/上传 HTML。",
-            )
-        return rem
-
-    @staticmethod
-    def _has_ssl_error(exc: BaseException) -> bool:
-        cur: BaseException | None = exc
-        seen: set[int] = set()
-        while cur is not None and id(cur) not in seen:
-            seen.add(id(cur))
-            if isinstance(cur, ssl.SSLError):
-                return True
-            cur = cur.__cause__ or cur.__context__
-        return "SSL" in str(exc) or "CERTIFICATE" in str(exc).upper()
-
-    async def fetch(
-        self,
-        url: str,
-        *,
-        method: Literal["GET", "POST"] = "GET",
-        body: bytes | None = None,
-        headers: dict[str, str] | None = None,
-        response_encoding: Literal["utf-8", "gbk"] = "utf-8",
-        allowed_origins: set[str] | frozenset[str] | Iterable[str] | None = None,
-    ) -> FetchResult:
-        if method not in ("GET", "POST"):
-            raise EngineAppError(
-                422,
-                "UNSUPPORTED_HTTP_METHOD",
-                f"HTTP fetch method '{method}' is not supported. Expected 'GET' or 'POST'.",
-                field_path="method",
-                step="request_validation",
-                category="validation_error",
-            )
-        # Validate response_encoding eagerly before touching the network
-        _, normalized_encoding, _ = _decode_html_bytes(b"", response_encoding)
-        norm_origins = _normalize_allowed_origins(allowed_origins)
-
-        deadline = time.monotonic() + self.timeout_seconds
-        transport = self._build_transport(deadline=deadline)
-        current_step = "url_policy_check"
-        current_url = url
-        current_method: Literal["GET", "POST"] = method
-        current_body: bytes | None = body if method == "POST" else None
-        current_headers: dict[str, str] = (
-            dict(headers or {})
-            if method == "POST"
-            else {
-                k: v
-                for k, v in (headers or {}).items()
-                if k.lower() not in ("content-type", "content-length")
-            }
-        )
-        observed_redirects: list[dict[str, Any]] = []
+    async with async_playwright() as pw:
         try:
-            async with asyncio.timeout(self.timeout_seconds):
-                # 1. Syntax & literal IP check (pure in-memory, 0 DNS/TCP)
-                current_url, init_host, init_port = self.policy._parse_and_check_url_syntax(
-                    url, step="url_policy_check"
-                )
-                clean_host, literal_ip = self.policy._prepare_host_and_literal(
-                    init_host, init_port, step="url_policy_check"
-                )
-                if literal_ip is not None:
-                    self.policy._check_literal_ip(
-                        clean_host, init_port, literal_ip, step="url_policy_check"
-                    )
-                # 2. Pre-connect stage origin check (before DNS / TCP)
-                current_step = "origin_policy_check"
-                _assert_origin_allowed(current_url, norm_origins, is_redirect=False)
-                # 3. Full TargetUrlPolicy check (DNS + public IP / allowlist)
-                current_step = "url_policy_check"
-                current_url = await self.policy.validate_url_async(
-                    current_url,
-                    timeout=self._remaining_budget(deadline, step=current_step),
-                    step="url_policy_check",
-                )
-                async with httpx.AsyncClient(
-                    transport=transport,
-                    follow_redirects=False,
-                    timeout=httpx.Timeout(self.timeout_seconds),
-                    trust_env=False,
-                ) as client:
-                    for _ in range(self.max_redirects + 1):
-                        current_step = "http_request"
-                        rem = self._remaining_budget(deadline, step=current_step)
-                        stream_kwargs: dict[str, Any] = {"timeout": httpx.Timeout(rem)}
-                        if current_headers:
-                            stream_kwargs["headers"] = current_headers
-                        if current_body is not None:
-                            stream_kwargs["content"] = current_body
-                        async with client.stream(current_method, current_url, **stream_kwargs) as resp:
-                            if resp.status_code in (301, 302, 303, 307, 308):
-                                current_step = "redirect_policy_check"
-                                location = resp.headers.get("location")
-                                if not location:
-                                    raise EngineAppError(
-                                        502,
-                                        "INVALID_REDIRECT",
-                                        "Redirect response missing Location header.",
-                                        field_path="url",
-                                        step=current_step,
-                                        category="upstream_error",
-                                        recovery_hint="上游返回了重定向但缺少 Location 头，请检查目标网址或改用人工导入。",
-                                    )
-                                next_url = urljoin(str(resp.url), location)
-                                from_method = current_method
-                                if resp.status_code in (301, 302, 303) and current_method == "POST":
-                                    next_method: Literal["GET", "POST"] = "GET"
-                                    next_body: bytes | None = None
-                                    next_headers = {
-                                        k: v
-                                        for k, v in current_headers.items()
-                                        if k.lower() not in ("content-type", "content-length")
-                                    }
-                                    body_preserved = False
-                                else:
-                                    next_method = current_method
-                                    next_body = current_body
-                                    next_headers = dict(current_headers)
-                                    body_preserved = bool(current_body is not None and next_method == "POST")
-
-                                observed_redirects.append(
-                                    _build_origin_redirect_hop(
-                                        str(resp.url),
-                                        next_url,
-                                        status=resp.status_code,
-                                        from_method=from_method,
-                                        to_method=next_method,
-                                        body_preserved=body_preserved,
-                                    )
-                                )
-
-                                # Per-hop syntax + literal IP check, then stage origin check BEFORE DNS/TCP
-                                next_clean, next_host, next_port = self.policy._parse_and_check_url_syntax(
-                                    next_url, step="redirect_policy_check"
-                                )
-                                next_clean_host, next_literal_ip = self.policy._prepare_host_and_literal(
-                                    next_host, next_port, step="redirect_policy_check"
-                                )
-                                if next_literal_ip is not None:
-                                    self.policy._check_literal_ip(
-                                        next_clean_host,
-                                        next_port,
-                                        next_literal_ip,
-                                        step="redirect_policy_check",
-                                    )
-                                current_step = "redirect_origin_check"
-                                _assert_origin_allowed(
-                                    next_clean,
-                                    norm_origins,
-                                    is_redirect=True,
-                                    from_url=str(resp.url),
-                                )
-                                current_step = "redirect_policy_check"
-                                current_url = await self.policy.validate_url_async(
-                                    next_clean,
-                                    timeout=self._remaining_budget(deadline, step=current_step),
-                                    step="redirect_policy_check",
-                                )
-                                current_method = next_method
-                                current_body = next_body
-                                current_headers = next_headers
-                                continue
-
-                            current_step = "response_size_check"
-                            content_len = resp.headers.get("content-length")
-                            if content_len and int(content_len) > self.max_bytes:
-                                raise EngineAppError(
-                                    413,
-                                    "PAYLOAD_TOO_LARGE",
-                                    f"Response Content-Length {content_len} exceeds limit {self.max_bytes} bytes.",
-                                    field_path="url",
-                                    step=current_step,
-                                    category="payload_too_large",
-                                    recovery_hint="目标页面体积超过本地引擎限制，可下载 HTML 后裁剪或人工导入。",
-                                )
-
-                            current_step = "http_response"
-                            chunks: list[bytes] = []
-                            total = 0
-                            async for chunk in resp.aiter_bytes():
-                                self._remaining_budget(deadline, step=current_step)
-                                total += len(chunk)
-                                if total > self.max_bytes:
-                                    raise EngineAppError(
-                                        413,
-                                        "PAYLOAD_TOO_LARGE",
-                                        f"Response body exceeded limit {self.max_bytes} bytes.",
-                                        field_path="url",
-                                        step="response_size_check",
-                                        category="payload_too_large",
-                                        recovery_hint="目标页面响应体超过本地引擎限制，可人工导入关键 HTML。",
-                                    )
-                                chunks.append(chunk)
-
-                            raw = b"".join(chunks)
-                            html, decoded_charset, replacement_count = _decode_html_bytes(
-                                raw, normalized_encoding
-                            )
-                            initial_body_sha256 = (
-                                hashlib.sha256(body).hexdigest()
-                                if (method == "POST" and body is not None)
-                                else None
-                            )
-                            return FetchResult(
-                                final_url=str(resp.url),
-                                status_code=resp.status_code,
-                                html=html,
-                                byte_size=len(raw),
-                                mode="http",
-                                observed_redirects=observed_redirects,
-                                decoded_charset=decoded_charset,
-                                replacement_count=replacement_count,
-                                response_content_type=resp.headers.get("content-type"),
-                                request_method=method,
-                                request_body_sha256=initial_body_sha256,
-                            )
-
-                    raise EngineAppError(
-                        502,
-                        "TOO_MANY_REDIRECTS",
-                        f"Exceeded {self.max_redirects} redirects.",
-                        field_path="url",
-                        step="redirect_policy_check",
-                        category="upstream_error",
-                        recovery_hint="目标 URL 重定向次数过多，请直接使用最终页面 URL 或人工导入 HTML。",
-                    )
-        except asyncio.CancelledError:
-            raise
-        except EngineAppError:
-            raise
-        except TimeoutError as exc:
-            sanitized_current = sanitize_url_for_diagnostics(current_url) or "[redacted-url]"
-            raise EngineAppError(
-                504,
-                "FETCH_TIMEOUT",
-                (
-                    f"HTTP fetch timed out at step '{current_step}' for '{sanitized_current}' "
-                    f"(budget {self.timeout_seconds}s)."
-                ),
-                field_path="url",
-                step=current_step,
-                category="timeout",
-                recovery_hint="HTTP 采集超时，请检查目标站点响应或网络代理设置，也可在下方改用人工粘贴/上传 HTML。",
-                details={"url": sanitized_current, "exceptionType": type(exc).__name__},
-            ) from exc
-        except httpx.TimeoutException as exc:
-            sanitized_current = sanitize_url_for_diagnostics(current_url) or "[redacted-url]"
-            raise EngineAppError(
-                504,
-                "FETCH_TIMEOUT",
-                f"HTTP fetch timed out at step '{current_step}' for '{sanitized_current}' ({type(exc).__name__}).",
-                field_path="url",
-                step=current_step,
-                category="timeout",
-                recovery_hint="HTTP 请求或读取响应超时，请稍后重试或改用人工粘贴/上传 HTML。",
-                details={"url": sanitized_current, "exceptionType": type(exc).__name__},
-            ) from exc
-        except httpx.RequestError as exc:
-            is_tls = self._has_ssl_error(exc)
-            err_step = "tls_handshake" if is_tls else current_step
-            sanitized_current = sanitize_url_for_diagnostics(current_url) or "[redacted-url]"
-            raise EngineAppError(
-                502,
-                "FETCH_UPSTREAM_ERROR",
-                f"HTTP fetch failed at step '{err_step}' for '{sanitized_current}' ({type(exc).__name__}).",
-                field_path="url",
-                step=err_step,
-                category="upstream_error",
-                recovery_hint=(
-                    "TLS 证书校验失败或连接被拒绝，请确认站点 HTTPS 证书有效，或改用人工粘贴/上传 HTML。"
-                    if is_tls
-                    else "无法连接目标站点，请检查域名与网络可达性，或改用人工粘贴/上传 HTML。"
-                ),
-                details={
-                    "url": sanitized_current,
-                    "tlsError": is_tls,
-                    "exceptionType": type(exc).__name__,
-                },
-            ) from exc
-
-
-class DynamicBrowserFetcher:
-    """Controlled-test Playwright dynamic DOM fetcher.
-
-    Note: ``context.route("**/*", ...)`` intercepts initial page requests and HTTP(S)
-    subresources, but does not reliably intercept server-side HTTP 3xx redirects after
-    ``route.continue_()`` nor browser-internal non-HTTP/DNS channels. Therefore,
-    dynamic fetching remains restricted to ``controlled_test_only=True``.
-    """
-
-    def __init__(
-        self,
-        policy: TargetUrlPolicy,
-        profile_manager: DedicatedProfileManager,
-        *,
-        max_bytes: int = 2 * 1024 * 1024,
-        timeout_seconds: float = 10.0,
-        controlled_test_only: bool = True,
-        ignore_https_errors: bool = False,
-    ) -> None:
-        self.policy = policy
-        self.profile_manager = profile_manager
-        self.max_bytes = max_bytes
-        self.timeout_seconds = timeout_seconds
-        self.controlled_test_only = controlled_test_only
-        self.ignore_https_errors = ignore_https_errors
-
-    def _validate_target(self, target_url: str, *, step: str = "url_policy_check") -> str:
-        if self.controlled_test_only and not self.policy.is_explicitly_allowlisted(target_url):
-            raise EngineAppError(
-                403,
-                "DYNAMIC_FETCH_TEST_ALLOWLIST_REQUIRED",
-                "Playwright dynamic fetch is restricted to targets explicitly declared in allowed_fetch_hosts.",
-                field_path="url",
-                step="dynamic_allowlist_check",
-                category="address_policy_rejected",
-                recovery_hint="动态浏览器采集仅在受控测试白名单模式下可用。当前模式请使用 HTTP 采集或人工粘贴/上传 HTML。",
-            )
-        return self.policy.validate_url(target_url, step=step)
-
-    def _assert_allowed_document_url(
-        self,
-        doc_url: str,
-        *,
-        initial_url: str,
-        step: str,
-        allowed_origins: frozenset[str] | None = None,
-    ) -> str:
-        clean_doc = doc_url.strip()
-        if not clean_doc.startswith(("http://", "https://")):
-            raise EngineAppError(
-                403,
-                "DYNAMIC_REDIRECT_TARGET_DISALLOWED",
-                f"Dynamic browser fetch landed on non-HTTP document '{sanitize_url_for_diagnostics(clean_doc)}'.",
-                field_path="url",
-                step=step,
-                category="address_policy_rejected",
-                recovery_hint="动态采集跟随跳转或页面切换后到达非 HTTP(S) 文档，已拒绝保存该样本。",
-                details={
-                    "initialUrl": sanitize_url_for_diagnostics(initial_url),
-                    "finalUrl": sanitize_url_for_diagnostics(clean_doc),
-                },
-            )
-        try:
-            validated = self._validate_target(clean_doc, step=step)
-        except EngineAppError as exc:
-            raise EngineAppError(
-                403,
-                "DYNAMIC_REDIRECT_TARGET_DISALLOWED",
-                f"Dynamic browser fetch landed on disallowed document '{sanitize_url_for_diagnostics(clean_doc)}'.",
-                field_path="url",
-                step=step,
-                category="address_policy_rejected",
-                recovery_hint="动态采集跟随跳转或页面切换后到达未放行地址，已拒绝保存该样本。请检查跳转链路或改用人工导入 HTML。",
-                details={
-                    "initialUrl": sanitize_url_for_diagnostics(initial_url),
-                    "finalUrl": sanitize_url_for_diagnostics(clean_doc),
-                },
-            ) from exc
-        _assert_origin_allowed(validated, allowed_origins, is_redirect=True, from_url=initial_url)
-        return validated
-
-    async def _read_document_snapshot(self, page: Page) -> tuple[str, str]:
-        """Atomically read location.href and serialized DOM from the same document."""
-        payload = await page.evaluate(
-            """() => {
-                const dt = document.doctype;
-                let doctypeStr = '';
-                if (dt) {
-                    doctypeStr = '<!DOCTYPE ' + dt.name
-                        + (dt.publicId ? ' PUBLIC "' + dt.publicId + '"' : '')
-                        + (!dt.publicId && dt.systemId ? ' SYSTEM "' + dt.systemId + '"' : '')
-                        + '>\\n';
-                }
-                const root = document.documentElement;
-                return [String(window.location.href || ''), doctypeStr + (root ? root.outerHTML : '')];
-            }"""
-        )
-        return str(payload[0]), str(payload[1])
-
-    async def fetch(
-        self,
-        url: str,
-        *,
-        profile_id: str = "fetcher-default",
-        wait_selector: str | None = None,
-        channel: str | None = None,
-        method: Literal["GET", "POST"] = "GET",
-        allowed_origins: set[str] | frozenset[str] | Iterable[str] | None = None,
-    ) -> FetchResult:
-        if method != "GET":
-            raise EngineAppError(
-                422,
-                "PLAYWRIGHT_POST_UNSUPPORTED",
-                "Playwright dynamic fetch only supports GET navigation; use HTTP mode for POST requests.",
-                field_path="mode",
-                step="request_validation",
-                category="validation_error",
-                recovery_hint="POST 表单搜索仅支持 HTTP 采集模式，请切换为 HTTP 模式或人工粘贴 HTML。",
-            )
-        norm_origins = _normalize_allowed_origins(allowed_origins)
-        validated_url = self._validate_target(url, step="url_policy_check")
-        _assert_origin_allowed(validated_url, norm_origins, is_redirect=False)
-        session = await self.profile_manager.open_session(
-            profile_id,
-            headless=True,
-            channel=channel,
-            ignore_https_errors=self.ignore_https_errors,
-            owner="dynamic_fetch",
-        )
-        blocked: list[str] = []
-        observed_redirects: list[dict[str, Any]] = []
-        page = None
-        current_step = "browser_navigation"
-        main_frame_nav_seq = 0
-        disallowed_nav_url: str | None = None
-        latest_main_status: int | None = None
-
-        async def _handle_route(route: Route) -> None:
-            req_url = route.request.url
-            if req_url.startswith(("data:", "about:", "blob:")):
-                await route.continue_()
-                return
-            try:
-                self._validate_target(req_url, step="subresource_policy_check")
-                if route.request.is_navigation_request() and page is not None and route.request.frame == page.main_frame:
-                    _assert_origin_allowed(req_url, norm_origins, is_redirect=True, from_url=validated_url)
-            except EngineAppError:
-                blocked.append(sanitize_url_for_diagnostics(req_url) or "[redacted-url]")
-                await route.abort("blockedbyclient")
-                return
-            await route.continue_()
-
-        def _on_response(resp: Response) -> None:
-            nonlocal latest_main_status
-            if 300 <= resp.status < 400:
-                location = resp.headers.get("location")
-                if location and len(observed_redirects) < 50:
-                    resolved_to = urljoin(resp.url, location)
-                    observed_redirects.append(
-                        _build_origin_redirect_hop(
-                            resp.url,
-                            resolved_to,
-                            status=resp.status,
-                            from_method="GET",
-                            to_method="GET",
-                            body_preserved=False,
-                        )
-                    )
-            elif page is not None and resp.request.is_navigation_request() and resp.frame == page.main_frame:
-                latest_main_status = resp.status
-
-        def _on_frame_navigated(frame: Frame) -> None:
-            nonlocal main_frame_nav_seq, disallowed_nav_url
-            if page is None or frame != page.main_frame:
-                return
-            main_frame_nav_seq += 1
-            frame_url = (frame.url or "").strip()
-            if not frame_url.startswith(("http://", "https://")):
-                disallowed_nav_url = frame_url or "about:blank"
-                return
-            try:
-                self._validate_target(frame_url, step="document_navigation_check")
-                _assert_origin_allowed(frame_url, norm_origins, is_redirect=True, from_url=validated_url)
-            except EngineAppError:
-                disallowed_nav_url = frame_url
-
-        try:
-            await session.context.route("**/*", _handle_route)
-            page = await session.context.new_page()
-            page.on("response", _on_response)
-            page.on("framenavigated", _on_frame_navigated)
-            timeout_ms = int(self.timeout_seconds * 1000)
-            response = await page.goto(validated_url, wait_until="domcontentloaded", timeout=timeout_ms)
-            if disallowed_nav_url is not None:
-                self._assert_allowed_document_url(
-                    disallowed_nav_url,
-                    initial_url=validated_url,
-                    step="redirect_post_check",
-                    allowed_origins=norm_origins,
-                )
-            self._assert_allowed_document_url(
-                page.url,
-                initial_url=validated_url,
-                step="redirect_post_check",
-                allowed_origins=norm_origins,
-            )
-
-            if wait_selector:
-                current_step = "wait_selector"
-                await page.wait_for_selector(wait_selector, state="visible", timeout=timeout_ms)
-                current_step = "wait_selector_document_check"
-                if disallowed_nav_url is not None:
-                    self._assert_allowed_document_url(
-                        disallowed_nav_url,
-                        initial_url=validated_url,
-                        step="wait_selector_document_check",
-                        allowed_origins=norm_origins,
-                    )
-                self._assert_allowed_document_url(
-                    page.url,
-                    initial_url=validated_url,
-                    step="wait_selector_document_check",
-                    allowed_origins=norm_origins,
-                )
-
-            current_step = "document_read_check"
-            nav_seq_before = main_frame_nav_seq
-            url_before = page.url
-            self._assert_allowed_document_url(
-                url_before,
-                initial_url=validated_url,
-                step="document_read_check",
-                allowed_origins=norm_origins,
-            )
-            doc_href, html = await self._read_document_snapshot(page)
-            nav_seq_after = main_frame_nav_seq
-            url_after = page.url
-
-            if disallowed_nav_url is not None:
-                self._assert_allowed_document_url(
-                    disallowed_nav_url,
-                    initial_url=validated_url,
-                    step="document_read_check",
-                    allowed_origins=norm_origins,
-                )
-            self._assert_allowed_document_url(
-                doc_href,
-                initial_url=validated_url,
-                step="document_read_check",
-                allowed_origins=norm_origins,
-            )
-            self._assert_allowed_document_url(
-                url_after,
-                initial_url=validated_url,
-                step="document_read_check",
-                allowed_origins=norm_origins,
-            )
-            if nav_seq_after != nav_seq_before or doc_href != url_before or url_after != url_before:
-                raise EngineAppError(
-                    409,
-                    "DYNAMIC_DOCUMENT_CHANGED",
-                    (
-                        f"Main document changed while reading HTML (before '{sanitize_url_for_diagnostics(url_before)}', "
-                        f"after '{sanitize_url_for_diagnostics(url_after)}')."
-                    ),
-                    field_path="url",
-                    step="document_read_check",
-                    category="document_navigation_conflict",
-                    recovery_hint="读取 HTML 期间主文档发生跳转或切换，无法确认页面归属，已拒绝本次样本。请重试或改用人工导入 HTML。",
-                    details={
-                        "initialUrl": sanitize_url_for_diagnostics(validated_url),
-                        "beforeUrl": sanitize_url_for_diagnostics(url_before),
-                        "documentUrl": sanitize_url_for_diagnostics(doc_href),
-                        "afterUrl": sanitize_url_for_diagnostics(url_after),
-                    },
-                )
-
-            current_step = "response_size_check"
-            raw = html.encode("utf-8")
-            if len(raw) > self.max_bytes:
-                raise EngineAppError(
-                    413,
-                    "PAYLOAD_TOO_LARGE",
-                    f"Rendered DOM size {len(raw)} exceeds limit {self.max_bytes} bytes.",
-                    field_path="url",
-                    step="response_size_check",
-                    category="payload_too_large",
-                    recovery_hint="渲染后 DOM 体积超出限制，请使用人工导入关键区域 HTML。",
-                )
-            status = (
-                latest_main_status
-                if latest_main_status is not None
-                else (response.status if response is not None else 200)
-            )
-            return FetchResult(
-                final_url=doc_href,
-                status_code=status,
-                html=html,
-                byte_size=len(raw),
-                mode="playwright",
-                blocked_subresources=blocked,
-                observed_redirects=observed_redirects,
-                decoded_charset="utf-8",
-                replacement_count=0,
-                request_method="GET",
-            )
-        except asyncio.CancelledError:
-            raise
-        except EngineAppError:
-            raise
+            ctx = await pw.chromium.launch_persistent_context(**launch_kwargs)
         except Exception as exc:
-            if disallowed_nav_url is not None:
-                self._assert_allowed_document_url(
-                    disallowed_nav_url,
-                    initial_url=validated_url,
-                    step=current_step,
-                    allowed_origins=norm_origins,
-                )
-            raw_msg = str(exc)
-            if "Execution context was destroyed" in raw_msg and current_step in ("wait_selector", "document_read_check"):
-                if page is not None:
-                    self._assert_allowed_document_url(
-                        page.url,
-                        initial_url=validated_url,
-                        step=current_step,
-                        allowed_origins=norm_origins,
-                    )
-                raise EngineAppError(
-                    409,
-                    "DYNAMIC_DOCUMENT_CHANGED",
-                    "Main document navigated during selector wait or HTML extraction.",
-                    field_path="url",
-                    step=current_step,
-                    category="document_navigation_conflict",
-                    recovery_hint="等待或读取期间页面发生跳转，无法确认 DOM 归属，已拒绝本次样本。请重试或改用人工导入 HTML。",
-                    details={"initialUrl": sanitize_url_for_diagnostics(validated_url)},
-                ) from exc
-            sanitized_initial = sanitize_url_for_diagnostics(validated_url) or "[redacted-url]"
-            sanitized_current = (
-                sanitize_url_for_diagnostics(page.url)
-                if (page is not None and getattr(page, "url", None))
-                else None
-            )
-            err_details: dict[str, Any] = {
-                "initialUrl": sanitized_initial,
-                "exceptionType": type(exc).__name__,
-            }
-            if sanitized_current:
-                err_details["currentUrl"] = sanitized_current
-            if isinstance(exc, TimeoutError) or "Timeout" in raw_msg or "timeout" in raw_msg:
-                raise EngineAppError(
-                    504,
-                    "FETCH_TIMEOUT",
-                    (
-                        f"Dynamic browser fetch timed out at step '{current_step}' for "
-                        f"'{sanitized_initial}' ({self.timeout_seconds}s)."
-                    ),
-                    field_path="url",
-                    step=current_step,
-                    category="timeout",
-                    recovery_hint="动态采集加载页面或等待选择器超时。请检查等待选择器是否正确，或改用人工粘贴/上传 HTML。",
-                    details=err_details,
-                ) from exc
-            net_code = extract_safe_net_error_code(raw_msg)
-            if net_code:
-                err_details["netError"] = net_code
-            reason = net_code or type(exc).__name__
-            raise EngineAppError(
-                502,
-                "FETCH_UPSTREAM_ERROR",
-                f"Dynamic browser fetch failed at step '{current_step}' for '{sanitized_initial}' ({reason}).",
-                field_path="url",
-                step=current_step,
-                category="upstream_error",
-                recovery_hint="动态浏览器采集失败，请检查目标站点可达性，或改用人工粘贴/上传 HTML。",
-                details=err_details,
-            ) from exc
+            if browser_channel is None and "Executable doesn't exist" in str(exc):
+                launch_kwargs["channel"] = "chrome"
+                ctx = await pw.chromium.launch_persistent_context(**launch_kwargs)
+            else:
+                raise
+        try:
+            page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+            await page.goto(url, wait_until="domcontentloaded", timeout=30000)
+            # Wait until user closes the browser window/page (max 5 minutes)
+            closed_future = ctx.wait_for_event("close", timeout=300_000)
+            await closed_future
+        except Exception:
+            pass
         finally:
             try:
-                await session.context.unroute("**/*", _handle_route)
-            except BaseException:
+                cookies = await ctx.cookies()
+                (profile_dir / "cookies.json").write_text(
+                    json.dumps(cookies, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+            except Exception:
                 pass
-            if page is not None:
-                try:
-                    await page.close()
-                except BaseException:
-                    pass
-            await session.close()
+            try:
+                await ctx.close()
+            except Exception:
+                pass
+    cookie_path = profile_dir / "cookies.json"
+    count = 0
+    if cookie_path.is_file():
+        try:
+            count = len(json.loads(cookie_path.read_text(encoding="utf-8")))
+        except Exception:
+            pass
+    return {"ok": True, "profileDir": str(profile_dir), "savedCookies": count}
+
+
+# ── Auto-crawl 4 stages ──────────────────────────────────────────────────────
+
+
+def _extract_candidate_script_urls(base_url: str, home_html: str, *, max_scripts: int = 4) -> list[str]:
+    """Return likely same-origin site JS URLs (skipping vendor/analytics bundles) for search endpoint sniffing."""
+    soup = BeautifulSoup(home_html, "lxml")
+    base_parsed = urlparse(base_url)
+    base_origin = f"{base_parsed.scheme.lower()}://{base_parsed.netloc.lower()}"
+    skip_hints = ("jquery", "lazyload", "bootstrap", "swiper", "analytics", "gtag", "baidu", "cnzz", "min.js")
+    good_hints = ("common", "wap", "main", "site", "app", "search", "index")
+
+    scored: dict[str, int] = {}
+    for script in soup.find_all("script", src=True):
+        raw_src = str(script["src"]).strip()
+        if not raw_src or raw_src.startswith(("javascript:", "data:")):
+            continue
+        full = urljoin(base_url, raw_src).split("#")[0]
+        parsed = urlparse(full)
+        if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+            continue
+        origin = f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
+        if origin != base_origin:
+            continue
+        path_low = (parsed.path or "").lower()
+        if any(h in path_low for h in skip_hints):
+            continue
+        score = sum(2 for h in good_hints if h in path_low)
+        prev = scored.get(full)
+        if prev is None or score > prev:
+            scored[full] = score
+
+    ordered = sorted(scored.items(), key=lambda kv: (-kv[1], kv[0]))
+    return [url for url, _score in ordered[:max_scripts]]
+
+
+_JS_REDIRECT_RE = re.compile(
+    r"(?:window\.)?location(?:\.href)?\s*=\s*['\"]([^'\"]+\?[^'\"]*?[A-Za-z0-9_.-]+=)['\"]"
+    r"|location\.replace\(\s*['\"]([^'\"]+\?[^'\"]*?[A-Za-z0-9_.-]+=)['\"]",
+    re.IGNORECASE,
+)
+
+
+def _infer_js_search_endpoint(
+    base_url: str,
+    home_html: str,
+    js_texts: list[str] | None = None,
+) -> tuple[str, str, str, list[dict[str, str]]] | None:
+    """Infer GET search endpoint from non-<form> JS-triggered search inputs (e.g. onclick='searchdo()')."""
+    soup = BeautifulSoup(home_html, "lxml")
+    base_parsed = urlparse(base_url)
+    base_origin = f"{base_parsed.scheme.lower()}://{base_parsed.netloc.lower()}"
+
+    best_score = -1
+    best_input = None
+    for inp in soup.find_all("input"):
+        if inp.find_parent("form") is not None:
+            continue
+        itype = str(inp.get("type") or "text").lower()
+        name = str(inp.get("name") or "").strip()
+        if itype in ("hidden", "submit", "button", "checkbox", "radio"):
+            continue
+        nl = name.lower()
+        ph = str(inp.get("placeholder") or "").lower()
+        score = 0
+        if itype == "search":
+            score += 5
+        if nl in _SEARCH_INPUT_NAMES:
+            score += 5
+        elif any(k in nl for k in ("search", "key", "kw", "query", "book")):
+            score += 3
+        if any(k in ph for k in ("搜索", "书名", "作者", "search", "keyword")):
+            score += 3
+        if score > best_score:
+            best_score = score
+            best_input = inp
+
+    if best_input is None or best_score < 3:
+        return None
+
+    handler_name: str | None = None
+    containers = [best_input.parent]
+    if best_input.parent is not None and best_input.parent.parent is not None:
+        containers.append(best_input.parent.parent)
+    for box in containers:
+        if box is None:
+            continue
+        for el in box.find_all(["button", "input", "a"], attrs={"onclick": True}):
+            onclick = str(el.get("onclick") or "").strip()
+            m_fn = re.search(r"\b([A-Za-z_$][A-Za-z0-9_$]*)\s*\(", onclick)
+            if m_fn:
+                handler_name = m_fn.group(1)
+                break
+        if handler_name:
+            break
+
+    blobs: list[str] = []
+    for sc in soup.find_all("script"):
+        if not sc.get("src") and sc.string:
+            blobs.append(sc.string)
+    if js_texts:
+        blobs.extend(t for t in js_texts if t)
+    if not blobs:
+        return None
+
+    search_scopes: list[str] = []
+    if handler_name:
+        fn_re = re.compile(
+            rf"function\s+{re.escape(handler_name)}\s*\([^)]*\)\s*\{{([^}}]{{0,1200}})\}}",
+            re.DOTALL,
+        )
+        for blob in blobs:
+            for m in fn_re.finditer(blob):
+                search_scopes.append(m.group(1))
+    search_scopes.extend(blobs)
+
+    for scope in search_scopes:
+        for m in _JS_REDIRECT_RE.finditer(scope):
+            raw_tpl = (m.group(1) or m.group(2) or "").strip()
+            if not raw_tpl or "?" not in raw_tpl:
+                continue
+            path_part, qs_part = raw_tpl.split("?", 1)
+            if not qs_part.endswith("="):
+                continue
+            qs_no_eq = qs_part[:-1]
+            if "&" in qs_no_eq:
+                prefix_qs, kw_param = qs_no_eq.rsplit("&", 1)
+                action_target = f"{path_part}?{prefix_qs}"
+            else:
+                kw_param = qs_no_eq
+                action_target = path_part
+            if not kw_param or not re.match(r"^[A-Za-z0-9_.-]+$", kw_param):
+                continue
+            resolved = urljoin(base_url, action_target).split("#")[0]
+            rp = urlparse(resolved)
+            if rp.scheme.lower() not in ("http", "https") or not rp.hostname:
+                continue
+            if f"{rp.scheme.lower()}://{rp.netloc.lower()}" != base_origin:
+                continue
+            return ("GET", resolved, kw_param, [])
+    return None
+
+
+def _infer_search_form(base_url: str, home_html: str) -> tuple[str, str, str, list[dict[str, str]]] | None:
+    """Inspect homepage HTML for a search form -> (method, action_url, keyword_param, static_fields)."""
+    soup = BeautifulSoup(home_html, "lxml")
+    best_score = -1
+    best: tuple[str, str, str, list[dict[str, str]]] | None = None
+    for form in soup.find_all("form"):
+        inputs = form.find_all("input")
+        kw_input = None
+        for inp in inputs:
+            itype = str(inp.get("type") or "text").lower()
+            name = str(inp.get("name") or "").strip()
+            if not name or itype in ("hidden", "submit", "button", "checkbox", "radio"):
+                continue
+            nl = name.lower()
+            ph = str(inp.get("placeholder") or "").lower()
+            score = 0
+            if itype == "search":
+                score += 5
+            if nl in _SEARCH_INPUT_NAMES:
+                score += 5
+            elif any(k in nl for k in ("search", "key", "kw", "query", "book")):
+                score += 3
+            if any(k in ph for k in ("搜索", "书名", "作者", "search", "keyword")):
+                score += 3
+            if score > best_score:
+                best_score = score
+                kw_input = name
+                action = urljoin(base_url, str(form.get("action") or "/"))
+                method = str(form.get("method") or "GET").upper()
+                if method not in ("GET", "POST"):
+                    method = "GET"
+                static_fields: list[dict[str, str]] = []
+                for other in inputs:
+                    oname = str(other.get("name") or "").strip()
+                    otype = str(other.get("type") or "text").lower()
+                    if oname and oname != kw_input and otype == "hidden":
+                        static_fields.append({"name": oname, "value": str(other.get("value") or "")})
+                best = (method, action, kw_input, static_fields)
+    return best if best_score >= 3 else None
+
+
+def _pick_first_url_from_stage(
+    spec: SourceSpec | None,
+    stage: str,
+    sample: PageSample,
+    base_url: str,
+) -> tuple[str | None, str | None]:
+    """Extract first navigation URL (bookUrl / tocUrl / chapterUrl / nextPage) using spec or heuristics."""
+    if spec is not None:
+        try:
+            res = runner.test_stage(spec, stage, sample)  # type: ignore[arg-type]
+            if res.ok and res.extracted:
+                if stage == "search" and isinstance(res.extracted, list):
+                    return res.extracted[0].get("bookUrl"), None
+                if stage == "detail" and isinstance(res.extracted, dict):
+                    return res.extracted.get("tocUrl") or sample.pageUrl, None
+                if stage == "toc" and isinstance(res.extracted, list):
+                    return res.extracted[0].get("chapterUrl"), None
+        except Exception:
+            pass
+
+    # Fallback: run heuristics on single stage
+    try:
+        from uuid import uuid4
+
+        hs = suggest_full_spec({stage: sample}, base_url=base_url, name="auto", spec_id=str(uuid4()))  # type: ignore[arg-type]
+        cand = hs.get("candidateSpec")
+        val = validate_source(cand) if isinstance(cand, dict) else None
+        if val and val.valid and val.spec is not None:
+            res = runner.test_stage(val.spec, stage, sample)  # type: ignore[arg-type]
+            if res.ok and res.extracted:
+                if stage == "search" and isinstance(res.extracted, list):
+                    return res.extracted[0].get("bookUrl"), None
+                if stage == "detail" and isinstance(res.extracted, dict):
+                    return res.extracted.get("tocUrl") or sample.pageUrl, None
+                if stage == "toc" and isinstance(res.extracted, list):
+                    return res.extracted[0].get("chapterUrl"), None
+    except Exception:
+        pass
+    return None, None
+
+
+def _find_next_page_link(html: str, current_url: str, *, keywords: tuple[str, ...]) -> str | None:
+    soup = BeautifulSoup(html, "lxml")
+    cur_clean = current_url.split("#")[0]
+    for a in soup.find_all("a", href=True):
+        txt = a.get_text(" ", strip=True)
+        cls = " ".join(a.get("class") or []).lower()
+        rel = " ".join(a.get("rel") or []).lower()
+        if any(k in txt for k in keywords) or "next" in rel or "next-page" in cls or "toc-next" in cls:
+            href = str(a["href"]).strip()
+            if not href or href.startswith(("javascript:", "#")):
+                continue
+            target = urljoin(current_url, href)
+            if target.split("#")[0] != cur_clean:
+                return target
+    return None
+
+
+async def auto_crawl_stages(
+    *,
+    base_url: str,
+    keyword: str = "",
+    book_url: str | None = None,
+    spec_dict: dict[str, Any] | None = None,
+    mode: FetchMode = "auto",
+    timeout: float = 15.0,
+    verify_ssl: bool = True,
+    profiles_root: Path,
+    browser_channel: str | None = None,
+    follow_pagination: bool = True,
+) -> dict[str, Any]:
+    """Discover and fetch up to 4 novel stages (+ page 2 for TOC/content when detected)."""
+    spec: SourceSpec | None = None
+    if isinstance(spec_dict, dict):
+        v = validate_source(spec_dict)
+        if v.valid:
+            spec = v.spec
+
+    captured: list[dict[str, Any]] = []
+    notes: list[str] = []
+    samples: dict[str, PageSample] = {}
+    home_fp: FetchedPage | None = None
+
+    async def _grab(stage: str, url: str, *, method: str = "GET", form_data: dict[str, str] | None = None, charset: str = "auto", referer: str | None = None, page_index: int = 0) -> FetchedPage | None:
+        try:
+            fp = await fetch_page(
+                url,
+                mode=mode,
+                method=method,
+                form_data=form_data,
+                charset=charset,
+                timeout=timeout,
+                verify_ssl=verify_ssl,
+                referer=referer,
+                profiles_root=profiles_root,
+                browser_channel=browser_channel,
+            )
+            captured.append({"stage": stage, "pageIndex": page_index, "page": fp})
+            notes.extend(fp.notes)
+            return fp
+        except Exception as exc:
+            notes.append(f"{stage}[p{page_index}] fetch failed ({url}): {exc}")
+            return None
+
+    # 1. Search stage (if keyword provided and not skipped)
+    chosen_book_url = (book_url or "").strip() or None
+    if keyword.strip():
+        search_fp: FetchedPage | None = None
+        if spec is not None:
+            rendered = runner.render_search_request(spec, keyword.strip())
+            form_map = None
+            if rendered.method == "POST" and rendered.formFields:
+                form_map = {k: v for k, v in rendered.formFields}
+            search_fp = await _grab(
+                "search",
+                rendered.url,
+                method=rendered.method,
+                form_data=form_map,
+                charset=spec.search.charset,
+                referer=base_url,
+            )
+        else:
+            home_fp = await _grab("_home", base_url)
+            if home_fp is not None:
+                captured.pop()  # don't store homepage as a stage snapshot
+                form_info = _infer_search_form(home_fp.final_url, home_fp.text)
+                if form_info is None and home_fp.sample_format == "html":
+                    form_info = _infer_js_search_endpoint(home_fp.final_url, home_fp.text, [])
+                    if form_info is None:
+                        js_texts: list[str] = []
+                        for s_url in _extract_candidate_script_urls(home_fp.final_url, home_fp.text):
+                            try:
+                                s_fp = await fetch_with_http(
+                                    s_url,
+                                    timeout=min(timeout, 8.0),
+                                    verify_ssl=verify_ssl,
+                                    referer=home_fp.final_url,
+                                    profiles_root=profiles_root,
+                                )
+                                if 200 <= s_fp.status_code < 400 and s_fp.text:
+                                    js_texts.append(s_fp.text)
+                            except Exception:
+                                continue
+                        if js_texts:
+                            form_info = _infer_js_search_endpoint(home_fp.final_url, home_fp.text, js_texts)
+                    if form_info is not None:
+                        notes.append(f"Detected JS search endpoint: {form_info[1]}?{form_info[2]}=")
+                if form_info:
+                    f_method, f_action, kw_param, static_fields = form_info
+                    if f_method == "POST":
+                        form_map = {f["name"]: f["value"] for f in static_fields}
+                        form_map[kw_param] = keyword.strip()
+                        search_fp = await _grab(
+                            "search",
+                            f_action,
+                            method="POST",
+                            form_data=form_map,
+                            charset=home_fp.charset,
+                            referer=home_fp.final_url,
+                        )
+                    else:
+                        from urllib.parse import quote, urlencode
+
+                        params = [(f["name"], f["value"]) for f in static_fields]
+                        enc = "gb18030" if home_fp.charset == "gbk" else "utf-8"
+                        qs = "&".join(
+                            [urlencode(params)] + [f"{quote(kw_param)}={quote(keyword.strip().encode(enc))}"]
+                            if params
+                            else [f"{quote(kw_param)}={quote(keyword.strip().encode(enc))}"]
+                        )
+                        sep = "&" if "?" in f_action else "?"
+                        search_fp = await _grab(
+                            "search",
+                            f"{f_action}{sep}{qs}",
+                            charset=home_fp.charset,
+                            referer=home_fp.final_url,
+                        )
+                else:
+                    notes.append("Could not auto-detect a search form on homepage; provide a bookUrl or search URL directly.")
+                    if not chosen_book_url and home_fp.sample_format == "html":
+                        fallback_book = _pick_book_link_from_homepage(home_fp.final_url, home_fp.text)
+                        if fallback_book:
+                            chosen_book_url = fallback_book
+                            notes.append(f"Fallback: using homepage book link for 3-stage book-chain crawl ({fallback_book}).")
+        if search_fp is not None:
+            spa_s = detect_spa_redirect_shell(search_fp.url, search_fp.final_url, search_fp.text)
+            if spa_s is not None:
+                notes.append(f"[{spa_s['code']}] {spa_s['message']}")
+            samples["search"] = PageSample(
+                pageUrl=search_fp.final_url,
+                requestedUrl=search_fp.url,
+                stage="search",
+                html=search_fp.text,
+                sampleFormat=search_fp.sample_format,
+                requestMethod=search_fp.request_method,
+                requestBodySha256=search_fp.request_body_sha256,
+            )
+            if not chosen_book_url:
+                picked, _ = _pick_first_url_from_stage(spec, "search", samples["search"], base_url)
+                if picked:
+                    chosen_book_url = picked
+                else:
+                    if len(keyword.strip()) < 2:
+                        notes.append(
+                            "Search returned no book links for a 1-character keyword; many sites require 2+ characters (e.g. '末世' or '都市')."
+                        )
+                    notes.append("Search fetched, but could not automatically pick a bookUrl.")
+
+    # 2. Detail stage
+    if chosen_book_url:
+        detail_fp = await _grab("detail", chosen_book_url, referer=base_url)
+        if detail_fp is not None:
+            samples["detail"] = PageSample(
+                pageUrl=detail_fp.final_url,
+                requestedUrl=detail_fp.url,
+                stage="detail",
+                html=detail_fp.text,
+                sampleFormat=detail_fp.sample_format,
+            )
+            # 3. TOC stage (may be same page as detail)
+            toc_url, _ = _pick_first_url_from_stage(spec, "detail", samples["detail"], base_url)
+            if not toc_url:
+                toc_url = detail_fp.final_url
+            if toc_url == detail_fp.final_url:
+                toc_fp = FetchedPage(
+                    url=detail_fp.url,
+                    final_url=detail_fp.final_url,
+                    status_code=detail_fp.status_code,
+                    text=detail_fp.text,
+                    byte_size=detail_fp.byte_size,
+                    sha256=detail_fp.sha256,
+                    charset=detail_fp.charset,
+                    sample_format=detail_fp.sample_format,
+                    fetch_mode=detail_fp.fetch_mode,
+                )
+                captured.append({"stage": "toc", "pageIndex": 0, "page": toc_fp})
+            else:
+                toc_fp = await _grab("toc", toc_url, referer=detail_fp.final_url)
+
+            if toc_fp is not None:
+                samples["toc"] = PageSample(
+                    pageUrl=toc_fp.final_url,
+                    requestedUrl=toc_fp.url,
+                    stage="toc",
+                    html=toc_fp.text,
+                    sampleFormat=toc_fp.sample_format,
+                )
+                if follow_pagination and toc_fp.sample_format == "html":
+                    next_toc = _find_next_page_link(toc_fp.text, toc_fp.final_url, keywords=("下一页", "下页", "下一頁"))
+                    if next_toc:
+                        await _grab("toc", next_toc, referer=toc_fp.final_url, page_index=1)
+
+                # 4. Content stage
+                ch_url, _ = _pick_first_url_from_stage(spec, "toc", samples["toc"], base_url)
+                if ch_url:
+                    content_fp = await _grab("content", ch_url, referer=toc_fp.final_url)
+                    if content_fp is not None:
+                        spa_c = detect_spa_redirect_shell(content_fp.url, content_fp.final_url, content_fp.text)
+                        if spa_c is not None:
+                            notes.append(f"[{spa_c['code']}] {spa_c['message']}")
+                    if content_fp is not None and follow_pagination and content_fp.sample_format == "html":
+                        next_p = _find_next_page_link(content_fp.text, content_fp.final_url, keywords=("下一页", "下页", "下一頁"))
+                        if next_p:
+                            await _grab("content", next_p, referer=content_fp.final_url, page_index=1)
+                else:
+                    notes.append("TOC fetched, but could not automatically pick a chapterUrl.")
+
+    # 5. Explore (discovery) stage: capture homepage nav links + best category/ranking list page
+    if home_fp is None:
+        tmp_home = await _grab("_home", base_url)
+        if tmp_home is not None:
+            captured.pop()
+            home_fp = tmp_home
+    if home_fp is not None and home_fp.sample_format == "html":
+        nav_links = extract_explore_nav_links(home_fp.final_url, home_fp.text)
+        if nav_links:
+            top_cat = nav_links[0]
+            exp_fp = await _grab("explore", top_cat["url"], referer=home_fp.final_url, page_index=0)
+            if exp_fp is not None:
+                captured.append({"stage": "explore", "pageIndex": 1, "page": home_fp})
+            else:
+                captured.append({"stage": "explore", "pageIndex": 0, "page": home_fp})
+        else:
+            captured.append({"stage": "explore", "pageIndex": 0, "page": home_fp})
+
+    return {"captured": captured, "notes": notes}

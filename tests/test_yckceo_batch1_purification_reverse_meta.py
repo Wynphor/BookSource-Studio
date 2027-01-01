@@ -6,7 +6,6 @@ import copy
 import json
 from typing import Any
 
-from adapters.code_novel_reader import CodeNovelReaderAdapter
 from adapters.legado3 import Legado3Adapter
 from core import runner
 from core.runner import PageSample
@@ -18,21 +17,12 @@ def _load_valid_spec() -> dict[str, Any]:
     return json.loads((FIXTURES_DIR / "specs" / "valid_novel_v1.json").read_text(encoding="utf-8"))
 
 
-def _load_same_page_spec() -> dict[str, Any]:
-    return json.loads((FIXTURES_DIR / "specs" / "valid_novel_same_page_v1.json").read_text(encoding="utf-8"))
-
-
 def test_golden_fixtures_unchanged_without_optional_fields() -> None:
     legado = Legado3Adapter()
-    cnr = CodeNovelReaderAdapter()
     v1 = validate_source(_load_valid_spec()).spec
-    sp = validate_source(_load_same_page_spec()).spec
-    assert v1 is not None and sp is not None
+    assert v1 is not None
     assert legado.export(v1, "3.26101819").content == (
         FIXTURES_DIR / "golden" / "legado-3-sample.json"
-    ).read_text(encoding="utf-8")
-    assert cnr.export(sp, "0.7.4").content == (
-        FIXTURES_DIR / "golden" / "code-novel-reader-sample.json"
     ).read_text(encoding="utf-8")
 
 
@@ -88,11 +78,6 @@ def test_field_replace_rules_single_and_multi_step_plus_security() -> None:
     leg_json = json.loads(Legado3Adapter().export(spec, "3.26101819").content)[0]
     assert leg_json["ruleBookInfo"]["author"].endswith("##^作者[:：]\\s*##")
     assert leg_json["ruleBookInfo"]["intro"].startswith("@js:")
-
-    # Code Novel Reader rejects replaceRules explicitly
-    cnr_chk = CodeNovelReaderAdapter().check(spec, "0.7.4")
-    assert not cnr_chk.ok
-    assert any(d.fieldPath == "detail.author.replaceRules" for d in cnr_chk.diagnostics)
 
     # ReDoS pattern rejected
     bad = copy.deepcopy(_load_valid_spec())
@@ -153,10 +138,6 @@ def test_content_replace_regex_post_merge_and_adapters() -> None:
     assert "replaceRegex" in leg_json["ruleContent"]
     assert "\n" in leg_json["ruleContent"]["replaceRegex"]
 
-    cnr_chk = CodeNovelReaderAdapter().check(spec, "0.7.4")
-    assert not cnr_chk.ok
-    assert any(d.fieldPath == "content.replaceRegex" for d in cnr_chk.diagnostics)
-
 
 def test_toc_reverse_runner_chain_and_adapters() -> None:
     raw = _load_valid_spec()
@@ -180,7 +161,6 @@ def test_toc_reverse_runner_chain_and_adapters() -> None:
     assert toc_res.ok
     assert [c["title"] for c in toc_res.extracted] == ["第1章 开篇", "第2章 转折", "第3章 终章"]
 
-    # Chain test matches first chapter AFTER reversal (ch1.html)
     chain = runner.test_chain_by_stage(
         spec,
         samples_by_stage={
@@ -213,18 +193,12 @@ def test_toc_reverse_runner_chain_and_adapters() -> None:
     leg_json = json.loads(Legado3Adapter().export(spec, "3.26101819").content)[0]
     assert leg_json["ruleToc"]["chapterList"].startswith("-")
 
-    # Binary GBK mode uses Java Collections.reverse
     raw_gbk = copy.deepcopy(raw)
     raw_gbk["responseCharset"] = "gbk"
     spec_gbk = validate_source(raw_gbk).spec
     assert spec_gbk is not None
     leg_gbk = json.loads(Legado3Adapter().export(spec_gbk, "3.26101819").content)[0]
     assert "Collections.reverse" in leg_gbk["ruleToc"]["chapterList"]
-
-    # CNR rejects toc.reverse
-    cnr_chk = CodeNovelReaderAdapter().check(spec, "0.7.4")
-    assert not cnr_chk.ok
-    assert any(d.fieldPath == "toc.reverse" for d in cnr_chk.diagnostics)
 
 
 def test_metadata_group_book_url_pattern_and_check_keyword_fallback() -> None:
@@ -235,7 +209,6 @@ def test_metadata_group_book_url_pattern_and_check_keyword_fallback() -> None:
     assert val.valid and val.spec is not None
     spec = val.spec
 
-    # Fallback check_keyword when spec.search.checkKeyword is None
     leg_fb = json.loads(
         Legado3Adapter().export(spec, "3.26101819", check_keyword="凡人").content
     )[0]
@@ -243,7 +216,6 @@ def test_metadata_group_book_url_pattern_and_check_keyword_fallback() -> None:
     assert leg_fb["bookUrlPattern"] == r"https://fixture\.example\.test/book/\d+"
     assert leg_fb["ruleSearch"]["checkKeyWord"] == "凡人"
 
-    # Explicit spec.search.checkKeyword wins over fallback
     raw["search"]["checkKeyword"] = "遮天"
     spec2 = validate_source(raw).spec
     assert spec2 is not None
@@ -267,7 +239,6 @@ def test_allowed_cover_origins_scoped_strictly_to_cover_url() -> None:
     assert val.valid and val.spec is not None
     spec = val.spec
 
-    # External CDN allowed on detail.coverUrl
     detail_ok = runner.test_stage(
         spec,
         "detail",
@@ -284,7 +255,6 @@ def test_allowed_cover_origins_scoped_strictly_to_cover_url() -> None:
     assert detail_ok.ok
     assert detail_ok.extracted["coverUrl"] == "https://img.cdn.example.test/c/1.jpg"
 
-    # External CDN MUST still be blocked on detail.tocUrl (navigation URL)
     detail_bad_toc = runner.test_stage(
         spec,
         "detail",
@@ -301,7 +271,6 @@ def test_allowed_cover_origins_scoped_strictly_to_cover_url() -> None:
     assert not detail_bad_toc.ok
     assert any(d.fieldPath == "detail.tocUrl" and d.code == "CROSS_ORIGIN_URL" for d in detail_bad_toc.diagnostics)
 
-    # External CDN allowed on explore.coverUrl, still blocked on explore.bookUrl
     exp_ok = runner.test_explore_list(
         spec,
         PageSample(
@@ -324,7 +293,6 @@ def test_allowed_cover_origins_scoped_strictly_to_cover_url() -> None:
     assert not exp_bad.ok
     assert any(d.fieldPath == "explore.bookUrl" and d.code == "CROSS_ORIGIN_URL" for d in exp_bad.diagnostics)
 
-    # Non-listed CDN blocked even for coverUrl
     detail_unlisted = runner.test_stage(
         spec,
         "detail",

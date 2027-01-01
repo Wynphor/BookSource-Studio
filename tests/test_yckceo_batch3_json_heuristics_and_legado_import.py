@@ -1,20 +1,14 @@
-"""Tests for yckceo optimization Batch 3: JSONPath heuristics, HTML heuristics, read-only Legado importer & API."""
+"""Tests for yckceo optimization Batch 3: JSONPath heuristics, HTML heuristics, read-only Legado importer."""
 
 from __future__ import annotations
 
 import json
-from pathlib import Path
-
-import httpx
-import pytest
 
 from core import runner
 from core.heuristics import suggest_full_spec
 from core.legado_import import import_legado_book_source
 from core.runner import PageSample
 from core.source_spec import validate_source
-from local_engine.config import EngineConfig
-from local_engine.main import create_app
 
 
 def test_jsonpath_heuristics_infer_full_valid_spec() -> None:
@@ -22,16 +16,8 @@ def test_jsonpath_heuristics_infer_full_valid_spec() -> None:
         {
             "data": {
                 "books": [
-                    {
-                        "title": "凡人修仙传",
-                        "bookUrl": "https://api.example.test/book/1",
-                        "author": "忘语",
-                    },
-                    {
-                        "title": "遮天",
-                        "bookUrl": "https://api.example.test/book/2",
-                        "author": "辰东",
-                    },
+                    {"title": "凡人修仙传", "bookUrl": "https://api.example.test/book/1", "author": "忘语"},
+                    {"title": "遮天", "bookUrl": "https://api.example.test/book/2", "author": "辰东"},
                 ]
             }
         },
@@ -108,10 +94,8 @@ def test_html_heuristics_header_row_toc_reverse_and_content_pagination() -> None
         "<div id='intro'>大千世界，无奇不有。</div>"
         "<a href='/book/10/toc'>完整目录</a></div></body></html>"
     )
-    # 6 descending chapters should trigger automatic reverse=True
     toc_html = (
-        "<html><body>"
-        "<ul id='chapter-list'>"
+        "<html><body><ul id='chapter-list'>"
         + "".join(f"<li><a href='/book/10/{i}'>第{i}章 章节{i}</a></li>" for i in range(6, 0, -1))
         + "</ul></body></html>"
     )
@@ -149,19 +133,13 @@ def test_html_heuristics_header_row_toc_reverse_and_content_pagination() -> None
 
 
 def test_legado_import_declarative_and_diagnostics_zero_js() -> None:
-    # 1. Clean declarative Legado source (array input, POST+GBK, headers, replaceRegex, reverse TOC)
     clean_legado = [
         {
             "bookSourceName": "示例声明式书源",
             "bookSourceUrl": "https://clean.example.test",
             "bookSourceGroup": "精选",
             "bookUrlPattern": r"https://clean\.example\.test/book/\d+",
-            "header": json.dumps(
-                {
-                    "User-Agent": "Mozilla/5.0 Test",
-                    "Cookie": "secret=should_drop",
-                }
-            ),
+            "header": json.dumps({"User-Agent": "Mozilla/5.0 Test", "Cookie": "secret=should_drop"}),
             "searchUrl": 'https://clean.example.test/modules/article/search.php,{"method":"POST","body":"searchkey={{key}}","charset":"gbk"}',
             "ruleSearch": {
                 "bookList": "@css:table.grid tr:nth-child(n+2)",
@@ -203,7 +181,6 @@ def test_legado_import_declarative_and_diagnostics_zero_js() -> None:
     assert any(d.code == "DROPPED_UNSAFE_HEADER" for d in res.diagnostics)
     assert validate_source(res.candidateSpec).valid is True
 
-    # 2. Script-heavy / @webjs source produces structured diagnostics without executing JS
     scripted = {
         "bookSourceName": "动态WebJS书源",
         "bookSourceUrl": "https://dyn.example.test",
@@ -224,67 +201,3 @@ def test_legado_import_declarative_and_diagnostics_zero_js() -> None:
     assert "UNSUPPORTED_JS_RULE" in codes
     assert "UNSUPPORTED_CONNECTOR_OPERATOR" in codes
     assert "UNSUPPORTED_JSOUP_DEFAULT_SYNTAX" in codes
-
-
-@pytest.mark.asyncio
-async def test_legado_import_api_preview_and_create(tmp_path: Path) -> None:
-    app = create_app(EngineConfig(host="127.0.0.1", port=18765, data_dir=tmp_path / "imp-data"))
-    transport = httpx.ASGITransport(app=app)
-    raw_json = json.dumps(
-        [
-            {
-                "bookSourceName": "API导入测试源",
-                "bookSourceUrl": "https://api-imp.example.test",
-                "searchUrl": "https://api-imp.example.test/search?q={{key}}",
-                "ruleSearch": {
-                    "bookList": "@css:.book",
-                    "name": "@css:.name@text",
-                    "bookUrl": "@css:a@href",
-                },
-                "ruleBookInfo": {"name": "@css:h1@text"},
-                "ruleToc": {"chapterList": "@css:#toc a", "chapterName": "text", "chapterUrl": "href"},
-                "ruleContent": {"content": "@css:#content@text"},
-            }
-        ],
-        ensure_ascii=False,
-    )
-    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:18765") as client:
-        tok_resp = await client.post(
-            "/api/v1/system/local-session",
-            headers={"Origin": "http://127.0.0.1:18765"},
-        )
-        assert tok_resp.status_code == 200, tok_resp.text
-        headers = {
-            "Authorization": f"Bearer {tok_resp.json()['token']}",
-            "Origin": "http://127.0.0.1:18765",
-        }
-
-        prev = await client.post(
-            "/api/v1/legado/import/preview",
-            headers=headers,
-            json={"rawJson": raw_json, "index": 0},
-        )
-        assert prev.status_code == 200
-        pdata = prev.json()
-        assert pdata["ok"] is True
-        assert pdata["schemaValid"] is True
-        assert pdata["sourceName"] == "API导入测试源"
-
-        created = await client.post(
-            "/api/v1/legado/import",
-            headers=headers,
-            json={"rawJson": raw_json, "index": 0, "projectName": "导入项目一"},
-        )
-        assert created.status_code == 201
-        cdata = created.json()
-        assert cdata["schemaValid"] is True
-        assert cdata["project"]["project"]["name"] == "导入项目一"
-        assert cdata["project"]["draftSpec"]["baseUrl"] == "https://api-imp.example.test"
-
-        bad = await client.post(
-            "/api/v1/legado/import/preview",
-            headers=headers,
-            json={"rawJson": "{bad json", "index": 0},
-        )
-        assert bad.status_code == 422
-        assert bad.json()["error"]["code"] == "INVALID_LEGADO_JSON"

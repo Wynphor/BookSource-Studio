@@ -1,13 +1,12 @@
 {
   "name": "@booksource-studio/web",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite",
     "typecheck": "vue-tsc --noEmit",
-    "build": "vite build",
-    "build:subpath": "vite build --outDir dist-subpath"
+    "build": "vite build"
   },
   "dependencies": {
     "vue": "^3.5.13",

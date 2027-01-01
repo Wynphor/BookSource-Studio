@@ -1,49 +1,61 @@
-# BookSource Studio
+# BookSource Studio V2
 
-BookSource Studio 是面向小说网站的 Web 书源开发工具。GitHub Pages 提供公共入口和书源社区，FastAPI 本地引擎负责网页采集、持久化浏览器、规则测试和用户配置的 AI 调用。统一书源模型和阅读器适配器连接生成、测试与导出。可选的云端后端、漫画和听书分阶段建设。
+精简、高成功率的本地小说书源生成工具，专注服务 **Legado 3 / Docker Reader** 与 **OpenAI 兼容大模型**。
 
-## 使用
+> V1 全量平台（云端 API / PostgreSQL / S3 / 社区账本 / 第二阅读器 / 审计体系）已完整归档在 Git 分支 `archive/v1-full-platform` 与标签 `v1-archive-full`。
 
-[公开书源社区](https://wynphor.github.io/BookSource-Studio/#/community)支持在浏览器中检索书源、下载阅读器格式和社区导入包。创建和编辑项目、采集样本、调试与联测、AI 审查修复以及导入社区包，在本机同源工作台完成。
+## 核心闭环
 
-### Windows 本地工作台
+1. **真实采集**：默认走系统代理 / VPN Fake-IP（`trust_env=True`），支持 HTTP → Playwright 无头浏览器自动回退，并提供「打开浏览器登录」复用站点 Cookie。
+2. **DOM 蒸馏**：自动剥离脚本/样式/广告噪声，折叠长列表/长章节但保留**首尾项与翻页链接**（确保倒序检测与续页提取准确），把 200KB 脏页面压到 ~5–8KB 再喂给大模型。
+3. **AI 自动生成与自修（最多 3 轮）**：启发式出初稿 → 大模型生成规则 → 本地四段 + Legado 3 兼容性实测 → 把精确诊断和失败片段回喂模型自动修复，保留得分最高的一轮。
+4. **真机内核验收**：内置一键对接 Docker Reader（`reader3` API），完成「保存 → 搜索 → 详情 → 目录 → 正文」五步实测。
+5. **旧书源导入修复**：粘贴现有 Legado JSON（绝不执行 JS）反向导入，交由 AI 或简表修复后重新导出。
 
-安装 Python 3.13、uv 和 Node.js 22 后，在仓库根目录运行以下 PowerShell 命令。
+## 快速启动（Windows PowerShell）
 
 ```powershell
-uv sync --locked
+# 1. 构建前端
 Push-Location apps/web
-try {
-    npm ci
-    if ($LASTEXITCODE -ne 0) { throw '前端依赖安装失败' }
-    npm run build
-    if ($LASTEXITCODE -ne 0) { throw '前端构建失败' }
-} finally {
-    Pop-Location
-}
+npm run build
+Pop-Location
+
+# 2. 启动本地引擎（http://127.0.0.1:18420/）
 powershell -ExecutionPolicy Bypass -File .\scripts\start_local_engine.ps1
 ```
 
-打开 [本地工作台](http://127.0.0.1:18420/#/workbench)。使用受控环境的动态采集时，先运行 `uv run playwright install chromium`。AI 功能由用户在工作台内配置 Provider 和模型。
+打开 [http://127.0.0.1:18420/](http://127.0.0.1:18420/)，点击「设置」填入：
+- **手机 Legado Web 服务**（推荐高频调试）：手机打开 Legado → 我的 → Web 服务 → 开启，把地址填入（如 `http://192.168.1.10:1122`），即可「一键推送到手机 Legado」（免扫码、免开防火墙）。
+- **OpenAI 兼容接口**：`Base URL`、`API Key`、`模型名`（也支持环境变量 `OPENAI_BASE_URL` / `OPENAI_API_KEY` / `OPENAI_MODEL`）。
+- **Docker Reader 地址**：默认 `http://127.0.0.1:18080`。
 
-### 云端 API 与 Worker
+### 手机真机验证（三种方式）
 
-云端是独立的 FastAPI、Worker 与 PostgreSQL 服务。运行 `uv sync --locked --extra cloud` 安装可选依赖，再按[云端启动说明](docs/p4-cloud-report.md#3-windows-可复现启动与验证命令)配置运行库和私有存储。GitHub Pages 提供公开静态入口，本地引擎和云端进程各自运行。
+1. **一键直推（最推荐）**：工作台点「一键推送到手机 Legado」，电脑直接 `POST /saveBookSources` 写入手机。
+2. **离线 JSON 二维码（零网络 / 免防火墙）**：工作台点「二维码 / 链接导入」→「离线 JSON 二维码」，Legado 扫一扫直接导入完整书源（`≤1800` 字节）。
+3. **局域网网络链接 & 二维码（`yckceo` 样式）**：加 `-Lan` 参数启动以监听局域网（需在防火墙放行 TCP `18420`），提供 `/api/projects/{id}/legado.json` 与 `legado://import/bookSource?src=...`：
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\scripts\start_local_engine.ps1 -Lan
+   ```
 
-## 开发入口
+## 验证与真实站点基准
 
-| 文件 | 用途 |
+```powershell
+# 快速回归（Core + 本地引擎 + 前端 TS 与构建）
+powershell -ExecutionPolicy Bypass -File .\scripts\run_verify.ps1
+
+# 真实小说站基准测试（可选 --use-ai / --reader-url）
+.\.venv\Scripts\python.exe scripts\benchmark_sites.py --config benchmarks\sites.json
+.\.venv\Scripts\python.exe scripts\benchmark_sites.py --use-ai --reader-url http://127.0.0.1:18080
+```
+
+## 目录结构
+
+| 目录 | 说明 |
 | --- | --- |
-| [产品与架构](docs/architecture.md) | 需求、运行环境、模块依赖和技术栈。 |
-| [书源模型与适配器](docs/source-and-adapters.md) | 规则数据、四段联测、适配器和格式验收。 |
-| [API 与数据](docs/api-and-data.md) | API、任务状态、SQLite 表、文件和凭据。 |
-| [安全、AI 与社区](docs/security-ai-community.md) | 本地引擎信任边界、浏览器状态、模型配置和 GitHub 投稿。 |
-| [规划审查与路线图](docs/review.md) | 审查结论、实施调整、P0–P5 阶段与放行条件。 |
-| [P0 验证任务](docs/phase-0.md) | 九项技术验证、可复现记录和阶段出口。 |
-| [Antigravity 提示词](docs/antigravity.md) | 通用上下文、P0–P5 实施提示词和 Codex 复审提示词。 |
-
-在 Antigravity 打开本文件夹，首次会话依次粘贴[通用上下文](docs/antigravity.md#通用上下文)和 [P0 实施提示词](docs/antigravity.md#p0-验证架构和契约)。阶段交付后，把 [Codex 复审提示词](docs/antigravity.md#codex-阶段复审)和 Antigravity 的交付摘要发回当前对话，便于按实际改动和验收证据检查。
-
-## 需求依据
-
-交接采用原讨论的最终蓝图与决策清单。浏览器本地状态包括 BookSource Studio 专用 Profile 内的网站数据。手动 AI 指用户配置模型和任务绑定。首发部署以 Pages 和本地引擎为主，云端后端独立建设。本地同源入口优先、首批规则子集、表的创建时机和第二阅读器选择记录在审查文档中。 [书源生成建议原讨论](https://chatgpt.com/share/6b08019c-9624-83e8-af60-e258baa62381)
+| `core/` | 保留的黄金规则内核：`SourceSpec v1`、CSS/XPath/JSONPath/正则净化、四段与分页执行器、启发式、Legado 反向导入 |
+| `adapters/legado3.py` | 唯一阅读器适配器：Legado 3.26101819 兼容校验与导出 |
+| `apps/local-engine/` | 精简本地引擎（stdlib `sqlite3` 3 张表、代理友好采集、DOM 蒸馏、OpenAI 多轮自修、Docker Reader 实测） |
+| `apps/web/` | 单页流式工作台（5 个 Vue 组件） |
+| `benchmarks/` | 真实小说站基准配置 |
+| `docs/source-and-adapters.md` | 规则语义与 Legado 映射参考 |
