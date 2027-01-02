@@ -61,6 +61,7 @@ class FetchedPage:
     fetch_mode: Literal["http", "browser"]
     request_method: str = "GET"
     request_body_sha256: str | None = None
+    request_meta: dict[str, Any] | None = None
     notes: list[str] = field(default_factory=list)
 
 
@@ -139,7 +140,10 @@ _ANTI_BOT_CHALLENGE_MARKERS = (
     "verify you are human",
     "checking your browser",
 )
-_BOOK_LINK_PATH_RE = re.compile(r"/(?:book|info|novel|b|read|ebooks)/[^/?#]{1,80}", re.IGNORECASE)
+_BOOK_LINK_PATH_RE = re.compile(
+    r"/(?:book|info|novel|b|read|ebooks|biquge|xiaoshuo)/[^/?#]{1,80}|(?<!/sort)(?<!/list)(?<!/class)(?<!/rank)(?<!/top)/\d{1,4}_\d{1,8}/?$|(?<!/sort)(?<!/list)(?<!/class)(?<!/rank)(?<!/top)/\d{1,4}/\d{2,8}/?$",
+    re.IGNORECASE,
+)
 
 
 def is_anti_bot_challenge(status_code: int, text: str) -> bool:
@@ -352,6 +356,12 @@ def detect_spa_redirect_shell(
     return None
 
 
+_NON_BOOK_PATH_SEG_RE = re.compile(
+    r"(?:^|/|_)(?:bookclass|category|cat|sort|list|rank|ranking|top|vip|all|index|tag|search|login|register|user|shelf|mybook|history|author)(?:[./_-]|$)",
+    re.IGNORECASE,
+)
+
+
 def _pick_book_link_from_homepage(base_url: str, home_html: str) -> str | None:
     """Fallback when homepage has no search <form>: find the first likely same-origin book detail link."""
     soup = BeautifulSoup(home_html, "lxml")
@@ -366,9 +376,42 @@ def _pick_book_link_from_homepage(base_url: str, home_html: str) -> str | None:
             continue
         if (parsed.hostname or "").lower() != base_host:
             continue
+        if _NON_BOOK_PATH_SEG_RE.search(parsed.path):
+            continue
         if _BOOK_LINK_PATH_RE.search(parsed.path):
             return target
     return None
+
+
+def _pick_homepage_book_title(base_url: str, home_html: str) -> str | None:
+    """Extract a clean 2-4 char book-title keyword from the first same-origin book link on homepage."""
+    soup = BeautifulSoup(home_html, "lxml")
+    base_host = (urlparse(base_url).hostname or "").lower()
+    fallback: str | None = None
+    for a in soup.find_all("a", href=True):
+        href = str(a["href"]).strip()
+        if not href or href.startswith(("javascript:", "#", "mailto:")):
+            continue
+        target = urljoin(base_url, href).split("#")[0]
+        parsed = urlparse(target)
+        if parsed.scheme.lower() not in ("http", "https"):
+            continue
+        if (parsed.hostname or "").lower() != base_host:
+            continue
+        if _NON_BOOK_PATH_SEG_RE.search(parsed.path):
+            continue
+        if not _BOOK_LINK_PATH_RE.search(parsed.path):
+            continue
+        raw_txt = re.sub(r"[《》【】「」『』\[\]()（）\s]+", "", a.get_text(" ", strip=True))
+        if len(raw_txt) < 2:
+            continue
+        if any(skip in raw_txt for skip in ("点击", "阅读", "目录", "开始", "更多", "全部", "排行", "完本", "书架")):
+            continue
+        if 2 <= len(raw_txt) <= 4:
+            return raw_txt
+        if fallback is None:
+            fallback = raw_txt[:4]
+    return fallback
 
 
 def _needs_browser_fallback(status_code: int, text: str, sample_format: str) -> str | None:
@@ -847,11 +890,34 @@ def _infer_search_form(base_url: str, home_html: str) -> tuple[str, str, str, li
                 if method not in ("GET", "POST"):
                     method = "GET"
                 static_fields: list[dict[str, str]] = []
+                seen_names: set[str] = {kw_input}
                 for other in inputs:
                     oname = str(other.get("name") or "").strip()
                     otype = str(other.get("type") or "text").lower()
-                    if oname and oname != kw_input and otype == "hidden":
+                    if oname and oname not in seen_names and otype == "hidden":
                         static_fields.append({"name": oname, "value": str(other.get("value") or "")})
+                        seen_names.add(oname)
+                for sel_el in form.find_all("select"):
+                    sname = str(sel_el.get("name") or "").strip()
+                    if not sname or sname in seen_names:
+                        continue
+                    opts = sel_el.find_all("option")
+                    chosen_val: str | None = None
+                    for opt in opts:
+                        if opt.has_attr("selected"):
+                            val = str(opt.get("value") if opt.get("value") is not None else opt.get_text(strip=True)).strip()
+                            if val:
+                                chosen_val = val
+                                break
+                    if chosen_val is None:
+                        for opt in opts:
+                            val = str(opt.get("value") if opt.get("value") is not None else opt.get_text(strip=True)).strip()
+                            if val:
+                                chosen_val = val
+                                break
+                    if chosen_val is not None:
+                        static_fields.append({"name": sname, "value": chosen_val})
+                        seen_names.add(sname)
                 best = (method, action, kw_input, static_fields)
     return best if best_score >= 3 else None
 
@@ -862,17 +928,29 @@ def _pick_first_url_from_stage(
     sample: PageSample,
     base_url: str,
 ) -> tuple[str | None, str | None]:
-    """Extract first navigation URL (bookUrl / tocUrl / chapterUrl / nextPage) using spec or heuristics."""
+    urls = _pick_first_urls_from_stage(spec, stage, sample, base_url)
+    return (urls[0] if urls else None), None
+
+
+def _pick_first_urls_from_stage(
+    spec: SourceSpec | None,
+    stage: str,
+    sample: PageSample,
+    base_url: str,
+) -> list[str]:
+    """Extract navigation URLs (first 2 items for TOC, first item otherwise) using spec or heuristics."""
     if spec is not None:
         try:
             res = runner.test_stage(spec, stage, sample)  # type: ignore[arg-type]
             if res.ok and res.extracted:
                 if stage == "search" and isinstance(res.extracted, list):
-                    return res.extracted[0].get("bookUrl"), None
+                    u = res.extracted[0].get("bookUrl")
+                    return [str(u)] if u else []
                 if stage == "detail" and isinstance(res.extracted, dict):
-                    return res.extracted.get("tocUrl") or sample.pageUrl, None
+                    u = res.extracted.get("tocUrl") or sample.pageUrl
+                    return [str(u)] if u else []
                 if stage == "toc" and isinstance(res.extracted, list):
-                    return res.extracted[0].get("chapterUrl"), None
+                    return [str(it.get("chapterUrl")) for it in res.extracted[:2] if it.get("chapterUrl")]
         except Exception:
             pass
 
@@ -887,14 +965,50 @@ def _pick_first_url_from_stage(
             res = runner.test_stage(val.spec, stage, sample)  # type: ignore[arg-type]
             if res.ok and res.extracted:
                 if stage == "search" and isinstance(res.extracted, list):
-                    return res.extracted[0].get("bookUrl"), None
+                    u = res.extracted[0].get("bookUrl")
+                    return [str(u)] if u else []
                 if stage == "detail" and isinstance(res.extracted, dict):
-                    return res.extracted.get("tocUrl") or sample.pageUrl, None
+                    u = res.extracted.get("tocUrl") or sample.pageUrl
+                    return [str(u)] if u else []
                 if stage == "toc" and isinstance(res.extracted, list):
-                    return res.extracted[0].get("chapterUrl"), None
+                    return [str(it.get("chapterUrl")) for it in res.extracted[:2] if it.get("chapterUrl")]
     except Exception:
         pass
-    return None, None
+    return []
+
+
+_SAME_CHAPTER_SUFFIX_RE = re.compile(r"(?:_\d+\.html?|-\d+\.html?|[?&]page=\d+)$", re.IGNORECASE)
+_CHAPTER_STEM_RE = re.compile(r"^(.*?)(?:_\d+|-\d+)?(\.html?)$", re.IGNORECASE)
+
+
+def _find_same_chapter_next_url(html: str, current_url: str, *, page_index: int) -> str | None:
+    """Fallback continuation matcher for both 1-based (_2.html) and 0-based (_1.html -> _2.html) suffixes."""
+    cur_clean = current_url.split("#")[0]
+    cur_parsed = urlparse(cur_clean)
+    m_stem = _CHAPTER_STEM_RE.match(cur_parsed.path)
+    cur_stem = m_stem.group(1) if m_stem else ""
+    candidates_nums = (page_index + 1, page_index) if page_index >= 1 else (page_index + 1,)
+
+    soup = BeautifulSoup(html, "lxml")
+    for a in soup.find_all("a", href=True):
+        href = str(a["href"]).strip()
+        if not href or href.startswith(("javascript:", "#")):
+            continue
+        target = urljoin(current_url, href).split("#")[0]
+        if target == cur_clean or not _SAME_CHAPTER_SUFFIX_RE.search(target):
+            continue
+        tp = urlparse(target)
+        if tp.scheme.lower() != cur_parsed.scheme.lower() or tp.netloc.lower() != cur_parsed.netloc.lower():
+            continue
+        for next_num in candidates_nums:
+            if cur_stem and (
+                tp.path == f"{cur_stem}_{next_num}{m_stem.group(2)}"
+                or tp.path == f"{cur_stem}-{next_num}{m_stem.group(2)}"
+            ):
+                return target
+            if tp.path == cur_parsed.path and re.search(rf"[?&]page={next_num}(?:&|$)", target, re.IGNORECASE):
+                return target
+    return None
 
 
 def _find_next_page_link(html: str, current_url: str, *, keywords: tuple[str, ...]) -> str | None:
@@ -909,8 +1023,19 @@ def _find_next_page_link(html: str, current_url: str, *, keywords: tuple[str, ..
             if not href or href.startswith(("javascript:", "#")):
                 continue
             target = urljoin(current_url, href)
-            if target.split("#")[0] != cur_clean:
-                return target
+            target_clean = target.split("#")[0]
+            if target_clean == cur_clean:
+                continue
+            # If text says 下一章 (without 下一页/下页), only treat it as continuation when URL has same-chapter suffix or rel="next".
+            if (
+                "下一章" in txt
+                and "下一页" not in txt
+                and "下页" not in txt
+                and "next" not in rel
+                and not _SAME_CHAPTER_SUFFIX_RE.search(target_clean)
+            ):
+                continue
+            return target
     return None
 
 
@@ -962,6 +1087,67 @@ async def auto_crawl_stages(
 
     # 1. Search stage (if keyword provided and not skipped)
     chosen_book_url = (book_url or "").strip() or None
+    detected_form_info: tuple[str, str, str, list[dict[str, str]]] | None = None
+
+    async def _run_form_search(
+        f_info: tuple[str, str, str, list[dict[str, str]]],
+        kw_val: str,
+        *,
+        h_fp: FetchedPage,
+    ) -> FetchedPage | None:
+        f_method, f_action, kw_param, static_fields = f_info
+        norm_charset = "gbk" if h_fp.charset == "gbk" else "utf-8"
+        if f_method == "POST":
+            form_map = {f["name"]: f["value"] for f in static_fields}
+            form_map[kw_param] = kw_val
+            fp = await _grab(
+                "search",
+                f_action,
+                method="POST",
+                form_data=form_map,
+                charset=h_fp.charset,
+                referer=h_fp.final_url,
+            )
+            if fp is not None:
+                fp.request_meta = {
+                    "method": "POST",
+                    "urlTemplate": f_action,
+                    "charset": norm_charset,
+                    "formFields": [
+                        *[{"name": f["name"], "value": f["value"]} for f in static_fields],
+                        {"name": kw_param, "value": "{keyword}"},
+                    ],
+                }
+            return fp
+        from urllib.parse import quote, urlencode
+
+        params = [(f["name"], f["value"]) for f in static_fields]
+        enc = "gb18030" if h_fp.charset == "gbk" else "utf-8"
+        qs = "&".join(
+            [urlencode(params)] + [f"{quote(kw_param)}={quote(kw_val.encode(enc))}"]
+            if params
+            else [f"{quote(kw_param)}={quote(kw_val.encode(enc))}"]
+        )
+        sep = "&" if "?" in f_action else "?"
+        tpl_qs = "&".join(
+            [urlencode(params)] + [f"{quote(kw_param)}={{keyword}}"]
+            if params
+            else [f"{quote(kw_param)}={{keyword}}"]
+        )
+        fp = await _grab(
+            "search",
+            f"{f_action}{sep}{qs}",
+            charset=h_fp.charset,
+            referer=h_fp.final_url,
+        )
+        if fp is not None:
+            fp.request_meta = {
+                "method": "GET",
+                "urlTemplate": f"{f_action}{sep}{tpl_qs}",
+                "charset": norm_charset,
+            }
+        return fp
+
     if keyword.strip():
         search_fp: FetchedPage | None = None
         if spec is not None:
@@ -1004,35 +1190,8 @@ async def auto_crawl_stages(
                     if form_info is not None:
                         notes.append(f"Detected JS search endpoint: {form_info[1]}?{form_info[2]}=")
                 if form_info:
-                    f_method, f_action, kw_param, static_fields = form_info
-                    if f_method == "POST":
-                        form_map = {f["name"]: f["value"] for f in static_fields}
-                        form_map[kw_param] = keyword.strip()
-                        search_fp = await _grab(
-                            "search",
-                            f_action,
-                            method="POST",
-                            form_data=form_map,
-                            charset=home_fp.charset,
-                            referer=home_fp.final_url,
-                        )
-                    else:
-                        from urllib.parse import quote, urlencode
-
-                        params = [(f["name"], f["value"]) for f in static_fields]
-                        enc = "gb18030" if home_fp.charset == "gbk" else "utf-8"
-                        qs = "&".join(
-                            [urlencode(params)] + [f"{quote(kw_param)}={quote(keyword.strip().encode(enc))}"]
-                            if params
-                            else [f"{quote(kw_param)}={quote(keyword.strip().encode(enc))}"]
-                        )
-                        sep = "&" if "?" in f_action else "?"
-                        search_fp = await _grab(
-                            "search",
-                            f"{f_action}{sep}{qs}",
-                            charset=home_fp.charset,
-                            referer=home_fp.final_url,
-                        )
+                    detected_form_info = form_info
+                    search_fp = await _run_form_search(form_info, keyword.strip(), h_fp=home_fp)
                 else:
                     notes.append("Could not auto-detect a search form on homepage; provide a bookUrl or search URL directly.")
                     if not chosen_book_url and home_fp.sample_format == "html":
@@ -1057,12 +1216,56 @@ async def auto_crawl_stages(
                 picked, _ = _pick_first_url_from_stage(spec, "search", samples["search"], base_url)
                 if picked:
                     chosen_book_url = picked
-                else:
+                elif detected_form_info is not None and home_fp is not None and home_fp.sample_format == "html":
+                    retry_kw = _pick_homepage_book_title(home_fp.final_url, home_fp.text)
+                    if retry_kw and retry_kw != keyword.strip():
+                        notes.append(f"Search for '{keyword.strip()}' returned no bookUrl; retrying with homepage title '{retry_kw}'.")
+                        prev_len = len(captured)
+                        retry_fp = await _run_form_search(detected_form_info, retry_kw, h_fp=home_fp)
+                        if retry_fp is not None:
+                            retry_sample = PageSample(
+                                pageUrl=retry_fp.final_url,
+                                requestedUrl=retry_fp.url,
+                                stage="search",
+                                html=retry_fp.text,
+                                sampleFormat=retry_fp.sample_format,
+                                requestMethod=retry_fp.request_method,
+                                requestBodySha256=retry_fp.request_body_sha256,
+                            )
+                            retry_picked, _ = _pick_first_url_from_stage(spec, "search", retry_sample, base_url)
+                            if retry_picked:
+                                # Remove the empty first search capture so retry becomes search[p0]
+                                if prev_len > 0 and captured[prev_len - 1]["stage"] == "search":
+                                    captured.pop(prev_len - 1)
+                                samples["search"] = retry_sample
+                                chosen_book_url = retry_picked
+                            else:
+                                # Drop unsuccessful retry capture
+                                if len(captured) > prev_len:
+                                    captured.pop()
+                if not chosen_book_url:
                     if len(keyword.strip()) < 2:
                         notes.append(
                             "Search returned no book links for a 1-character keyword; many sites require 2+ characters (e.g. '末世' or '都市')."
                         )
                     notes.append("Search fetched, but could not automatically pick a bookUrl.")
+
+    # Pre-fetch explore[0] if search produced no bookUrl, so discovery-first sites can still crawl stages 2-4.
+    explore_captured = False
+    if not chosen_book_url and home_fp is not None and home_fp.sample_format == "html":
+        nav_links_early = extract_explore_nav_links(home_fp.final_url, home_fp.text)
+        if nav_links_early:
+            exp_fp_early = await _grab("explore", nav_links_early[0]["url"], referer=home_fp.final_url, page_index=0)
+            explore_captured = True
+            if exp_fp_early is not None:
+                captured.append({"stage": "explore", "pageIndex": 1, "page": home_fp})
+                if exp_fp_early.sample_format == "html":
+                    fb_from_exp = _pick_book_link_from_homepage(exp_fp_early.final_url, exp_fp_early.text)
+                    if fb_from_exp:
+                        chosen_book_url = fb_from_exp
+                        notes.append(f"Fallback: picked bookUrl from explore page ({fb_from_exp}).")
+            else:
+                captured.append({"stage": "explore", "pageIndex": 0, "page": home_fp})
 
     # 2. Detail stage
     if chosen_book_url:
@@ -1109,7 +1312,9 @@ async def auto_crawl_stages(
                         await _grab("toc", next_toc, referer=toc_fp.final_url, page_index=1)
 
                 # 4. Content stage
-                ch_url, _ = _pick_first_url_from_stage(spec, "toc", samples["toc"], base_url)
+                toc_ch_urls = _pick_first_urls_from_stage(spec, "toc", samples["toc"], base_url)
+                ch_url = toc_ch_urls[0] if toc_ch_urls else None
+                ch2_clean = toc_ch_urls[1].split("#")[0] if len(toc_ch_urls) > 1 else None
                 if ch_url:
                     content_fp = await _grab("content", ch_url, referer=toc_fp.final_url)
                     if content_fp is not None:
@@ -1117,28 +1322,60 @@ async def auto_crawl_stages(
                         if spa_c is not None:
                             notes.append(f"[{spa_c['code']}] {spa_c['message']}")
                     if content_fp is not None and follow_pagination and content_fp.sample_format == "html":
-                        next_p = _find_next_page_link(content_fp.text, content_fp.final_url, keywords=("下一页", "下页", "下一頁"))
-                        if next_p:
-                            await _grab("content", next_p, referer=content_fp.final_url, page_index=1)
+                        visited_content: set[str] = {content_fp.final_url.split("#")[0], content_fp.url.split("#")[0]}
+                        cur_content_fp = content_fp
+                        for p_idx in range(1, 6):
+                            next_p = _find_next_page_link(
+                                cur_content_fp.text,
+                                cur_content_fp.final_url,
+                                keywords=("下一页", "下页", "下一頁", "下一章"),
+                            )
+                            if not next_p:
+                                next_p = _find_same_chapter_next_url(
+                                    cur_content_fp.text,
+                                    cur_content_fp.final_url,
+                                    page_index=p_idx,
+                                )
+                            if not next_p:
+                                break
+                            next_clean = next_p.split("#")[0]
+                            if next_clean in visited_content or (ch2_clean and next_clean == ch2_clean):
+                                break
+                            visited_content.add(next_clean)
+                            nxt_fp = await _grab(
+                                "content",
+                                next_p,
+                                referer=cur_content_fp.final_url,
+                                page_index=p_idx,
+                            )
+                            if nxt_fp is None or nxt_fp.sample_format != "html":
+                                break
+                            nxt_final_clean = nxt_fp.final_url.split("#")[0]
+                            if ch2_clean and nxt_final_clean == ch2_clean:
+                                captured.pop()
+                                break
+                            visited_content.add(nxt_final_clean)
+                            cur_content_fp = nxt_fp
                 else:
                     notes.append("TOC fetched, but could not automatically pick a chapterUrl.")
 
     # 5. Explore (discovery) stage: capture homepage nav links + best category/ranking list page
-    if home_fp is None:
-        tmp_home = await _grab("_home", base_url)
-        if tmp_home is not None:
-            captured.pop()
-            home_fp = tmp_home
-    if home_fp is not None and home_fp.sample_format == "html":
-        nav_links = extract_explore_nav_links(home_fp.final_url, home_fp.text)
-        if nav_links:
-            top_cat = nav_links[0]
-            exp_fp = await _grab("explore", top_cat["url"], referer=home_fp.final_url, page_index=0)
-            if exp_fp is not None:
-                captured.append({"stage": "explore", "pageIndex": 1, "page": home_fp})
+    if not explore_captured:
+        if home_fp is None:
+            tmp_home = await _grab("_home", base_url)
+            if tmp_home is not None:
+                captured.pop()
+                home_fp = tmp_home
+        if home_fp is not None and home_fp.sample_format == "html":
+            nav_links = extract_explore_nav_links(home_fp.final_url, home_fp.text)
+            if nav_links:
+                top_cat = nav_links[0]
+                exp_fp = await _grab("explore", top_cat["url"], referer=home_fp.final_url, page_index=0)
+                if exp_fp is not None:
+                    captured.append({"stage": "explore", "pageIndex": 1, "page": home_fp})
+                else:
+                    captured.append({"stage": "explore", "pageIndex": 0, "page": home_fp})
             else:
                 captured.append({"stage": "explore", "pageIndex": 0, "page": home_fp})
-        else:
-            captured.append({"stage": "explore", "pageIndex": 0, "page": home_fp})
 
     return {"captured": captured, "notes": notes}

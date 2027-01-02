@@ -42,6 +42,79 @@ class LegadoImportDiagnostic(BaseModel):
     rawValue: str | None = None
 
 
+_CRYPTO_MARKER_RE = re.compile(r"\b(?:privPkcs8|CryptoJS|AES|decrypt|PKCS\d*|RSA)\b", re.IGNORECASE)
+_PRIVATE_API_RE = re.compile(r"(?:api-www\.|app-api\.|/api/)", re.IGNORECASE)
+
+
+def screen_legado_source(src: dict[str, Any]) -> tuple[Literal["ok", "caution", "discourage"], list[dict[str, str]]]:
+    """Static pre-screen of an external Legado JSON source (zero JS execution)."""
+    advisories: list[dict[str, str]] = []
+    verdict: Literal["ok", "caution", "discourage"] = "ok"
+
+    def _add(level: Literal["caution", "discourage"], code: str, message: str) -> None:
+        nonlocal verdict
+        advisories.append({"level": level, "code": code, "message": message})
+        if level == "discourage":
+            verdict = "discourage"
+        elif verdict == "ok":
+            verdict = "caution"
+
+    btype = src.get("bookSourceType")
+    if btype not in (None, 0, "0"):
+        _add(
+            "discourage",
+            "NON_NOVEL_SOURCE_TYPE",
+            "非纯文本小说源（漫画/有声/文件下载），BookSource Studio 仅面向小说文本书源。",
+        )
+
+    raw_url = str(src.get("bookSourceUrl") or "").split("#")[0].strip()
+    origin, url_err, _ = parse_http_url_origin(raw_url)
+    if url_err or not origin or not origin.startswith(("http://", "https://")):
+        _add(
+            "discourage",
+            "AGGREGATOR_OR_INVALID_URL",
+            "bookSourceUrl 非有效 HTTP(S) 域名（常见于付费聚合壳或本地脚本源），无法直接改造为声明式书源。",
+        )
+
+    if src.get("loginUrl") or src.get("loginUi"):
+        _add(
+            "discourage",
+            "LOGIN_OR_VIP_REQUIRED",
+            "该书源包含 loginUrl/loginUi（需登录、Cookie 或 VIP 账号），不适合免登录声明式改造。",
+        )
+
+    raw_blob = json.dumps(src, ensure_ascii=False)
+    if _CRYPTO_MARKER_RE.search(raw_blob):
+        _add(
+            "discourage",
+            "CRYPTO_JS_REQUIRED",
+            "规则疑似包含加密/私钥解密逻辑（PKCS8/CryptoJS/AES/RSA），声明式书源无法执行此类解密。",
+        )
+    if re.search(r'@webjs\b|"webView"\s*:\s*true\b|"webJs"\s*:\s*"[^"]+"', raw_blob, re.IGNORECASE):
+        _add(
+            "discourage",
+            "WEBVIEW_JS_REQUIRED",
+            "规则依赖 @webjs 或 webView 渲染，不在声明式 SourceSpec v1 支持范围内。",
+        )
+
+    has_js = bool(_JS_MARKER_RE.search(raw_blob) or "java.ajax" in raw_blob.lower())
+    url_blob = f"{raw_url} {src.get('searchUrl') or ''}"
+    if has_js and _PRIVATE_API_RE.search(url_blob):
+        _add(
+            "discourage",
+            "PRIVATE_API_JS_SOURCE",
+            "书源调用私有 App/JSON API 并依赖 JS 脚本解析，建议改找静态 HTML 镜像站。",
+        )
+    elif has_js:
+        _add(
+            "caution",
+            "CONTAINS_JS_SCRIPTS",
+            "书源含 @js:/<js>/java.ajax 脚本；建议直接填写站点网址让本工具重新生成干净的声明式规则。",
+        )
+
+    return verdict, advisories
+
+
 class LegadoImportResult(BaseModel):
     """Result of translating one external Legado book source into a SourceSpec v1 candidate."""
 
@@ -54,6 +127,8 @@ class LegadoImportResult(BaseModel):
     importedFields: list[str] = Field(default_factory=list)
     droppedFields: list[str] = Field(default_factory=list)
     diagnostics: list[LegadoImportDiagnostic] = Field(default_factory=list)
+    screenVerdict: Literal["ok", "caution", "discourage"] = "ok"
+    advisories: list[dict[str, str]] = Field(default_factory=list)
 
 
 def _trunc(val: Any, limit: int = 160) -> str:
@@ -477,6 +552,7 @@ def import_legado_book_source(
         )
 
     source_name = str(src.get("bookSourceName") or "").strip() or "导入的 Legado 书源"
+    screen_verdict, advisories = screen_legado_source(src)
     raw_base_url = str(src.get("bookSourceUrl") or "").strip()
     origin, url_err, url_msg = parse_http_url_origin(raw_base_url)
     if url_err or not origin:
@@ -792,4 +868,6 @@ def import_legado_book_source(
         importedFields=imported,
         droppedFields=list(dict.fromkeys(dropped)),
         diagnostics=diags,
+        screenVerdict=screen_verdict,
+        advisories=advisories,
     )

@@ -20,7 +20,7 @@ from core.css_subset import (
     validate_css_selector,
 )
 from core.rule_engines import looks_like_json_document, parse_json_document
-from core.runner import PageSample, StageName, extract_toc_stop_urls, test_stage
+from core.runner import PageSample, StageName, extract_toc_stop_urls, test_explore_list, test_stage
 from core.source_spec import Diagnostic, SourceSpec, validate_source
 
 _DUMMY_UUID = "00000000-0000-4000-8000-000000000001"
@@ -129,7 +129,74 @@ _CN_DIGITS = {"零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五":
 _CN_UNITS = {"十": 10, "百": 100, "千": 1000, "万": 10000}
 _BOOK_URL_HINT_RE = re.compile(r"(?:/books?/|/ebooks?/|/novel/|/read/|/info/|/fiction/|book_\w+\.aspx)", re.I)
 _TOC_LINK_ACTION_REJECT_RE = re.compile(r"(?:bookmark=|/shelf|add to shelf|书架|收藏|下载|epub|azw3|kindle|back to)", re.I)
-_TOC_LINK_POSITIVE_RE = re.compile(r"(?:table of contents|contents|catalog|目录|全部章节|章节列表)", re.I)
+_TOC_LINK_POSITIVE_RE = re.compile(
+    r"(?:table of contents|contents|catalog|全部章节目录|打开目录|章节目录|查看目录|全部章节|章节列表|点击阅读|目录)",
+    re.I,
+)
+_PLACEHOLDER_IMG_RE = re.compile(
+    r"(?:^data:image|loading|nopic|nocover|default[-_]?cover|placeholder|blank\.|spacer\.|\.gif(?:$|\?))",
+    re.I,
+)
+_CONTENT_WATERMARK_PATTERNS: tuple[tuple[str, str | None], ...] = (
+    (r"天才一秒记住[^\n]{0,80}?无广告[！!。]?", None),
+    (r"(?:请记住)?本书首发域名[:：]?\s*[^\n。！!]{1,80}[。！!]?", None),
+    (r"手机版阅读网址[:：]?\s*\S+", None),
+    (r"温馨提示[:：][^\n]{0,120}?(?:加入书签|记住网址|Ctrl\+D)[^\n]*", None),
+    (r"本章未完[，,]?\s*(?:点击|请点击)[^\n]{0,60}?(?:下一页|下页|继续阅读)[^\n]*", None),
+    (r"[\(（]本章完[\)）]", None),
+    (r"^[ \t]*(?:最新网址|新笔趣阁|笔趣阁)[:：]?\s*(?:https?://|www\.)\S+[ \t]*$", "im"),
+    (r"^[^\n]{1,20}[，,]最快更新[^\n]{1,60}最新章节[！!]?[ \t]*$", "im"),
+    (r"^\[[^\]]{2,20}\][:：]\s*[A-Za-z0-9.-]+\.[a-z]{2,6}[^\n]{0,30}$", "im"),
+    (r"(?:第\s*[\(（]?\d+/\d+[\)）]?\s*页|[\(（]第\d+/\d+页[\)）])", None),
+)
+
+
+def _is_doubled_origin_url(raw: str) -> bool:
+    low = (raw or "").lower()
+    return (low.count("http://") + low.count("https://")) > 1
+
+
+def _pick_img_cover_attr(tag: Tag) -> tuple[str, str] | None:
+    """Choose best cover URL attribute on an <img> tag, preferring lazy attrs over placeholder src."""
+    src = str(tag.get("src") or "").strip()
+    lazy_attrs = ("data-original", "data-src")
+    if not src or _PLACEHOLDER_IMG_RE.search(src) or _is_doubled_origin_url(src):
+        for attr in lazy_attrs:
+            val = str(tag.get(attr) or "").strip()
+            if val and not _PLACEHOLDER_IMG_RE.search(val) and not _is_doubled_origin_url(val):
+                return attr, val
+    if src and not _is_doubled_origin_url(src) and not src.lower().startswith("data:image"):
+        return "src", src
+    return None
+
+
+def auto_detect_content_replace_regex(body_text: str) -> list[dict[str, str]]:
+    """Return bounded, verified watermark replaceRegex rules that match body_text and preserve >=80 chars."""
+    text = body_text or ""
+    if len(text.strip()) < 100:
+        return []
+    rules: list[dict[str, str]] = []
+    cur = text
+    for pat, flags in _CONTENT_WATERMARK_PATTERNS:
+        re_flags = 0
+        if flags:
+            if "i" in flags:
+                re_flags |= re.IGNORECASE
+            if "m" in flags:
+                re_flags |= re.MULTILINE
+            if "s" in flags:
+                re_flags |= re.DOTALL
+        try:
+            nxt, count = re.subn(pat, "", cur, flags=re_flags)
+        except re.error:
+            continue
+        if count > 0 and len(nxt.strip()) >= 80:
+            entry: dict[str, str] = {"pattern": pat, "replacement": ""}
+            if flags:
+                entry["flags"] = flags
+            rules.append(entry)
+            cur = nxt
+    return rules
 
 
 def _is_valid_v1_selector(selector: str) -> bool:
@@ -191,7 +258,18 @@ def _is_chrome_ancestor(tag: Tag, *, allow_toc_nav: bool = False) -> bool:
             if allow_toc_nav and _is_legitimate_toc_nav(node):
                 continue
             return True
-        if _CHROME_RE.search(_tag_attr_blob(node)):
+        blob = _tag_attr_blob(node)
+        m = _CHROME_RE.search(blob)
+        if m:
+            # Classic Chinese novel templates (e.g. biquge) sometimes wrap the whole page body in <div class="menu">.
+            if (
+                node is not tag
+                and node.name == "div"
+                and m.group(0).strip(" _-").lower() == "menu"
+                and not _CHROME_RE.search(_CHROME_RE.sub("", blob))
+                and len(node.get_text(" ", strip=True)) >= 800
+            ):
+                continue
             return True
     return False
 
@@ -323,9 +401,11 @@ def _build_probe_spec(
     detail: dict[str, Any] | None = None,
     toc: dict[str, Any] | None = None,
     content: dict[str, Any] | None = None,
+    explore: dict[str, Any] | None = None,
+    allowed_cover_origins: list[str] | None = None,
 ) -> SourceSpec | None:
     clean_base = base_url.rstrip("/")
-    raw = {
+    raw: dict[str, Any] = {
         "schemaVersion": 1,
         "id": _DUMMY_UUID,
         "kind": "novel",
@@ -349,6 +429,10 @@ def _build_probe_spec(
         },
         "content": content or {"body": {"selector": "#chapter-content", "extract": "text", "scope": "document"}},
     }
+    if explore is not None:
+        raw["explore"] = explore
+    if allowed_cover_origins:
+        raw["allowedCoverOrigins"] = allowed_cover_origins[:5]
     res = validate_source(raw)
     return res.spec if res.valid else None
 
@@ -647,11 +731,11 @@ def _resolve_search_url_template(
     return inferred.template, True, True, inferred.reason
 
 
-def _discover_search_list_selectors(soup: BeautifulSoup) -> list[str]:
+def _discover_search_list_selectors(soup: BeautifulSoup, *, allow_recommendations: bool = False) -> list[str]:
     discovered: list[str] = []
     # 1. Parent containers (ol/ul/div) with repeating item children containing links
     for parent in soup.find_all(["ol", "ul", "div", "section", "table"]):
-        if _is_chrome_ancestor(parent) or _is_recommendation_container(parent):
+        if _is_chrome_ancestor(parent) or (not allow_recommendations and _is_recommendation_container(parent)):
             continue
         parent_sel = _tag_css_selector(parent)
         if not parent_sel:
@@ -677,15 +761,26 @@ def _discover_search_list_selectors(soup: BeautifulSoup) -> list[str]:
                 skip_cand = f"{parent_sel} tr:nth-child(n+2)"
                 if _is_valid_v1_selector(skip_cand) and skip_cand not in discovered:
                     discovered.append(skip_cand)
+            elif rows and any(r.find("a", href=True) for r in rows):
+                cand = f"{parent_sel} tr"
+                if _is_valid_v1_selector(cand) and cand not in discovered:
+                    discovered.append(cand)
         elif parent.name in ("div", "section"):
-            # Repeating child classes like .searchresult / .book-item
+            # Repeating child classes like .searchresult / .book-item / .partlist-info dl
             cls_counts: dict[str, int] = {}
+            dl_count = 0
             for c in child_tags:
+                if c.name == "dl" and c.find("a", href=True):
+                    dl_count += 1
                 c_cls = c.get("class")
                 if isinstance(c_cls, list) and c_cls:
                     c_sel = _tag_css_selector(c)
                     if c_sel and c.find("a", href=True):
                         cls_counts[c_sel] = cls_counts.get(c_sel, 0) + 1
+            if dl_count >= 1:
+                dl_cand = f"{parent_sel} dl"
+                if _is_valid_v1_selector(dl_cand) and dl_cand not in discovered:
+                    discovered.append(dl_cand)
             for c_sel in cls_counts:
                 if _is_valid_v1_selector(c_sel) and c_sel not in discovered:
                     discovered.append(c_sel)
@@ -693,20 +788,89 @@ def _discover_search_list_selectors(soup: BeautifulSoup) -> list[str]:
 
 
 def _search_field_candidates(first_item: Tag) -> list[tuple[dict[str, Any], dict[str, Any], dict[str, Any] | None]]:
+    author_selectors = [
+        "p.author > a",
+        ".book-author",
+        ".author",
+        ".writer",
+        "span.author",
+        "p.author",
+        "span.col-author a",
+        "span.col-author",
+        "span.zuo a",
+        "span.zuo",
+        "span.s3 a",
+        "span.s3",
+        "p.author_intro",
+        "dd.info p:first-child span",
+        "td:nth-child(4)",
+    ]
+
     if first_item.name == "a" and first_item.get("href"):
-        return [
+        self_title_candidates = [
+            ".book-title",
+            ".title",
+            ".name",
+            "h1",
+            "h2",
+            "h3",
+            "h4",
+            "b",
+            "strong",
+            "dt",
+        ]
+        author_sel, _ = _first_matching_selector(first_item, author_selectors)
+        author_rule = {"selector": author_sel, "extract": "text", "scope": "item"} if author_sel else None
+        self_combos: list[tuple[dict[str, Any], dict[str, Any], dict[str, Any] | None]] = []
+        for t_sel in self_title_candidates:
+            if not _is_valid_v1_selector(t_sel):
+                continue
+            matches = first_item.select(t_sel)
+            if matches and matches[0].get_text(" ", strip=True):
+                self_combos.append(
+                    (
+                        {"selector": t_sel, "extract": "text", "scope": "item"},
+                        {"extract": "attr", "attr": "href", "scope": "self"},
+                        author_rule,
+                    )
+                )
+        self_combos.append(
             (
                 {"extract": "text", "scope": "self"},
                 {"extract": "attr", "attr": "href", "scope": "self"},
-                None,
+                author_rule if self_combos else None,
             )
-        ]
+        )
+        return self_combos
 
     title_selectors = [
         ".book-title a",
+        ".book-title",
         ".title a",
+        ".title",
+        "span.col-book a",
+        "span.col-title a",
+        "span.name a",
+        "span.s2 a",
         "h2 a",
         "h3 a",
+        "h4 a",
+        "dt a",
+        "p.info_title a",
+        "td:nth-child(2) a",
+        "a h2",
+        "a h3",
+        "a h4",
+        "a .title",
+        "a .name",
+        "b a",
+        "b",
+        "strong a",
+        "strong",
+        "h3",
+        "h2",
+        "h4",
+        "dt",
         "a.book-link",
         "p:not(.author) > a",
         "p > a",
@@ -717,19 +881,19 @@ def _search_field_candidates(first_item: Tag) -> list[tuple[dict[str, Any], dict
         "a.book-link",
         ".book-title a",
         ".title a",
+        "span.col-book a",
+        "span.col-title a",
+        "span.name a",
+        "span.s2 a",
         "h2 a",
         "h3 a",
+        "h4 a",
+        "dt a",
+        "p.info_title a",
+        "td:nth-child(2) a",
         "p:not(.author) > a[href]",
         "p > a[href]",
         "a[href]",
-    ]
-    author_selectors = [
-        "p.author > a",
-        ".book-author",
-        ".author",
-        ".writer",
-        "span.author",
-        "p.author",
     ]
 
     valid_titles: list[str] = []
@@ -757,7 +921,7 @@ def _search_field_candidates(first_item: Tag) -> list[tuple[dict[str, Any], dict
 
     combos: list[tuple[dict[str, Any], dict[str, Any], dict[str, Any] | None]] = []
     seen_pairs: set[tuple[str, str]] = set()
-    for t_sel in valid_titles[:4]:
+    for t_sel in valid_titles[:5]:
         for l_sel in valid_links[:4]:
             if (t_sel, l_sel) in seen_pairs:
                 continue
@@ -845,6 +1009,12 @@ def _evaluate_search_candidate(
     score += _selector_specificity_bonus(list_sel)
     if author_rule is not None and rows and rows[0].get("author"):
         score += 15.0
+    if rows:
+        first_title_len = len(str(rows[0].get("title") or ""))
+        if first_title_len > 90:
+            score -= 90.0
+        elif first_title_len > 45:
+            score -= 50.0
     if detail_page_url and rows and rows[0].get("bookUrl") == detail_page_url:
         score += 12.0
     if len(rows) == 1 and valid_book_rows == 1 and res.ok:
@@ -894,10 +1064,13 @@ def _suggest_search_stage(
         ".novel-item",
         ".searchresult",
         ".search-result",
+        ".partlist-info dl",
+        ".caption",
         "ol.ebooks-list > li",
         ".ebooks-list > li",
         "#search-results li",
         ".search-list > li",
+        "table tr:nth-child(n+2)",
         "main article",
     ]
     dynamic_candidates = _discover_search_list_selectors(soup)
@@ -1053,11 +1226,12 @@ def _suggest_detail_stage(
     *,
     toc_page_url: str | None = None,
     allow_description_metadata: bool = True,
-) -> tuple[dict[str, Any], str, list[str], list[Diagnostic], dict[str, Any], set[str], set[str]]:
+) -> tuple[dict[str, Any], str, list[str], list[Diagnostic], dict[str, Any], set[str], set[str], list[str]]:
     uncertainties: list[str] = []
     diags: list[Diagnostic] = []
     evidenced_fields: set[str] = set()
     removed_fields: set[str] = set()
+    extra_cover_origins: list[str] = []
     allowed_origin = origin_of(base_url)
 
     title_candidates = [
@@ -1161,6 +1335,8 @@ def _suggest_detail_stage(
         "#book-detail img.detail-cover",
         "img.detail-cover",
         ".cover img",
+        "#fmimg img",
+        ".bookimg img",
         "#book-detail img",
         "meta[property='og:image']",
     ]
@@ -1170,19 +1346,38 @@ def _suggest_detail_stage(
         matches = soup.select(sel)
         if not matches:
             continue
+        raw_val = ""
         if sel.startswith("meta"):
+            raw_val = str(matches[0].get("content") or "").strip()
+            if not raw_val or _is_doubled_origin_url(raw_val) or _PLACEHOLDER_IMG_RE.search(raw_val):
+                continue
             rule = {"selector": sel, "extract": "attr", "attr": "content", "scope": "document"}
-        elif matches[0].get("src"):
-            rule = {"selector": sel, "extract": "attr", "attr": "src", "scope": "document"}
         else:
-            continue
-        probe = _build_probe_spec(base_url=base_url, detail={**stage_dict, "coverUrl": rule})
+            picked_attr = _pick_img_cover_attr(matches[0])
+            if picked_attr is None:
+                continue
+            attr_name, raw_val = picked_attr
+            rule = {"selector": sel, "extract": "attr", "attr": attr_name, "scope": "document"}
+        resolved_cover = urljoin(sample.pageUrl, raw_val)
+        cover_orig = origin_of(resolved_cover)
+        probe_cover_origins: list[str] | None = None
+        if cover_orig and allowed_origin and cover_orig != allowed_origin and cover_orig.startswith(("http://", "https://")):
+            probe_cover_origins = [cover_orig]
+        probe = _build_probe_spec(
+            base_url=base_url,
+            detail={**stage_dict, "coverUrl": rule},
+            allowed_cover_origins=probe_cover_origins,
+        )
         if probe is not None:
             res = test_stage(probe, "detail", sample)
             if res.ok and isinstance(res.extracted, dict) and res.extracted.get("coverUrl"):
-                stage_dict["coverUrl"] = rule
-                evidenced_fields.add("coverUrl")
-                break
+                ext_url = str(res.extracted["coverUrl"])
+                if not _is_doubled_origin_url(ext_url):
+                    stage_dict["coverUrl"] = rule
+                    evidenced_fields.add("coverUrl")
+                    if probe_cover_origins and probe_cover_origins[0] not in extra_cover_origins:
+                        extra_cover_origins.append(probe_cover_origins[0])
+                    break
 
     # Skip separate tocUrl if bound TOC sample is already on the same page URL
     same_url_toc = bool(toc_page_url and toc_page_url.rstrip("/") == sample.pageUrl.rstrip("/"))
@@ -1195,12 +1390,46 @@ def _suggest_detail_stage(
             "a.catalog-link",
             ".novel-actions a[href$='/chapters']",
             "a[href$='/chapters']",
+            "a[href$='/catalog']",
+            "a[href$='/all.html']",
+            "a[href$='/xiaoshuo.html']",
+            "a[href$='/cs/1']",
+            "a[href$='/page_1.html']",
             "main article.ebook a[href$='/text']",
             "article a[href$='/text']",
             "a[href$='/text']",
+            "a[href*='/newbook/']",
             "a[href*='toc']",
             "a[href*='catalog']",
+            "a[href*='all']",
+            "a[href*='index']",
+            "a[href*='list']",
         ]
+        # Dynamically add reusable CSS selectors (never hardcoded book-specific hrefs) for full-TOC anchors.
+        full_toc_texts = ("全部章节目录", "打开目录", "章节目录", "查看目录", "全部章节", "点击阅读")
+        matched_xpath_texts: list[str] = []
+        for a_el in soup.select("a[href]"):
+            txt = a_el.get_text(" ", strip=True)
+            hit_ft = next((ft for ft in full_toc_texts if ft in txt), None)
+            if not hit_ft:
+                continue
+            if hit_ft not in matched_xpath_texts:
+                matched_xpath_texts.append(hit_ft)
+            a_id = a_el.get("id")
+            if isinstance(a_id, str):
+                clean_id = a_id.strip()
+                if clean_id and not clean_id.isdigit() and re.match(r"^[A-Za-z_][A-Za-z0-9_-]*$", clean_id):
+                    cand_s = f"a#{clean_id}"
+                    if _is_valid_v1_selector(cand_s) and len(soup.select(cand_s)) == 1 and cand_s not in toc_candidates:
+                        toc_candidates.insert(0, cand_s)
+            a_cls = a_el.get("class")
+            if isinstance(a_cls, list):
+                for cls_name in a_cls:
+                    if isinstance(cls_name, str) and re.match(r"^[A-Za-z_][A-Za-z0-9_-]*$", cls_name):
+                        cand_c = f"a.{cls_name}"
+                        if _is_valid_v1_selector(cand_c) and len(soup.select(cand_c)) == 1 and cand_c not in toc_candidates:
+                            toc_candidates.insert(0, cand_c)
+                            break
         for sel in toc_candidates:
             if not _is_valid_v1_selector(sel):
                 continue
@@ -1216,12 +1445,19 @@ def _suggest_detail_stage(
             if not (
                 "toc" in sel
                 or "catalog" in sel
-                or href.rstrip("/").endswith("/text")
+                or "newbook" in sel
+                or sel.startswith("a.")
+                or sel.startswith("a#")
+                or href.rstrip("/").endswith(("/text", "/xiaoshuo.html", "/cs/1", "/page_1.html", "/all.html"))
                 or _TOC_LINK_POSITIVE_RE.search(blob)
             ):
                 continue
             toc_rule = {"selector": sel, "extract": "attr", "attr": "href", "scope": "document"}
-            probe = _build_probe_spec(base_url=base_url, detail={**stage_dict, "tocUrl": toc_rule})
+            probe = _build_probe_spec(
+                base_url=base_url,
+                detail={**stage_dict, "tocUrl": toc_rule},
+                allowed_cover_origins=extra_cover_origins or None,
+            )
             if probe is not None:
                 res = test_stage(probe, "detail", sample)
                 if res.ok and isinstance(res.extracted, dict) and res.extracted.get("tocUrl"):
@@ -1230,10 +1466,37 @@ def _suggest_detail_stage(
                         evidenced_fields.add("tocUrl")
                         break
 
+        # Clean XPath text fallback (never embeds a specific book ID/slug)
+        if "tocUrl" not in stage_dict and matched_xpath_texts:
+            for ft in matched_xpath_texts:
+                xp_rule = {
+                    "ruleType": "xpath",
+                    "selector": f"//a[@href][contains(text(),'{ft}')]",
+                    "extract": "attr",
+                    "attr": "href",
+                    "scope": "document",
+                }
+                probe = _build_probe_spec(
+                    base_url=base_url,
+                    detail={**stage_dict, "tocUrl": xp_rule},
+                    allowed_cover_origins=extra_cover_origins or None,
+                )
+                if probe is not None:
+                    res = test_stage(probe, "detail", sample)
+                    if res.ok and isinstance(res.extracted, dict) and res.extracted.get("tocUrl"):
+                        if allowed_origin is None or origin_of(str(res.extracted["tocUrl"])) == allowed_origin:
+                            stage_dict["tocUrl"] = xp_rule
+                            evidenced_fields.add("tocUrl")
+                            break
+
     if "tocUrl" not in stage_dict:
         uncertainties.append("详情页未找到独立目录链接，将默认使用详情页 URL 作为目录地址。")
 
-    final_probe = _build_probe_spec(base_url=base_url, detail=stage_dict)
+    final_probe = _build_probe_spec(
+        base_url=base_url,
+        detail=stage_dict,
+        allowed_cover_origins=extra_cover_origins or None,
+    )
     final_res = test_stage(final_probe, "detail", sample) if final_probe else None
     needs_review = not found_title or (final_res is not None and not final_res.ok)
     manual_reason = "详情页未能稳定提取书名或存在错误诊断，请人工确认 detail 选择器。" if needs_review else None
@@ -1265,6 +1528,7 @@ def _suggest_detail_stage(
         preview,
         evidenced_fields,
         removed_fields,
+        extra_cover_origins,
     )
 
 
@@ -1528,6 +1792,14 @@ def _suggest_toc_stage(
         ("#chapter-list a", False),
         (".chapter-list > li > a", False),
         (".chapter-list a", False),
+        ("dl.chapter-list:last-of-type dd a", False),
+        ("div.chapter-grid a", False),
+        ("#newlist dd a", False),
+        (".book_list2 ul li a", False),
+        ("#list ul li a", False),
+        ("ol.grid li a", False),
+        ("ul.info li a", False),
+        ("ul.list li a", False),
         ("nav#toc a[href^='text/chapter-']", True),
         ("nav#toc ol > li > a", True),
         ("nav#toc ul > li > a", True),
@@ -1797,18 +2069,39 @@ def _suggest_content_stage(
     body_candidates = [
         "#chapter-content",
         ".chapter-content",
+        "#booktxt",
+        "#txt",
+        "#reader-content",
+        "article.reader-body",
         "#content.showtxt",
         "#content",
         ".read-content",
-        "main > section",
+        ".con",
+        "#chaptercontent",
         "td.content",
         ".content",
+        "main > section",
         "#chapter",
         "article.reading-container",
         "article",
         "main",
     ]
-    body_sel, _ = _first_matching_selector(soup, body_candidates)
+    body_sel: str | None = None
+    first_fallback_sel: str | None = None
+    for cand in body_candidates:
+        if not _is_valid_v1_selector(cand):
+            continue
+        matches = soup.select(cand)
+        if not matches:
+            continue
+        if first_fallback_sel is None:
+            first_fallback_sel = cand
+        text_len = len(matches[0].get_text(" ", strip=True))
+        if text_len >= 60:
+            body_sel = cand
+            break
+    if body_sel is None:
+        body_sel = first_fallback_sel
     found_body = bool(body_sel)
     if not body_sel:
         body_sel = "body"
@@ -1881,9 +2174,51 @@ def _suggest_content_stage(
                     break
             if "pagination" in stage_dict:
                 break
+        if "pagination" not in stage_dict:
+            for xp_label in ("下一页", "下一頁", "下页", "下一章"):
+                xp_sel = f"//a[@href][contains(text(),'{xp_label}')]"
+                cand_rule = {
+                    "nextPageUrl": {
+                        "ruleType": "xpath",
+                        "selector": xp_sel,
+                        "extract": "attr",
+                        "attr": "href",
+                        "scope": "document",
+                    },
+                    "maxPages": 20,
+                }
+                probe_xp = _build_probe_spec(base_url=base_url, content={**stage_dict, "pagination": cand_rule})
+                if probe_xp is None:
+                    continue
+                xp_res = test_stage(probe_xp, "content", sample)
+                if xp_res.ok:
+                    matched_href = None
+                    for a_el in soup.select("a[href]"):
+                        if xp_label in a_el.get_text(" ", strip=True):
+                            matched_href = urldefrag(urljoin(sample.pageUrl, str(a_el["href"])))[0]
+                            if matched_href == target_p2:
+                                break
+                    if matched_href == target_p2:
+                        stage_dict["pagination"] = cand_rule
+                        evidenced_fields.add("pagination")
+                        break
 
     probe = _build_probe_spec(base_url=base_url, content=stage_dict)
     res = test_stage(probe, "content", sample) if probe else None
+    if res is not None and res.ok and isinstance(res.extracted, dict):
+        raw_body = str(res.extracted.get("body") or "")
+        wm_rules = auto_detect_content_replace_regex(raw_body)
+        if wm_rules:
+            stage_dict["replaceRegex"] = wm_rules
+            evidenced_fields.add("replaceRegex")
+            probe_wm = _build_probe_spec(base_url=base_url, content=stage_dict)
+            if probe_wm is not None:
+                res_wm = test_stage(probe_wm, "content", sample)
+                if res_wm.ok:
+                    res = res_wm
+                else:
+                    stage_dict.pop("replaceRegex", None)
+                    evidenced_fields.discard("replaceRegex")
     if not found_body and not (res is not None and res.ok):
         evidenced_fields.discard("body")
     needs_review = body_sel == "body" or (res is not None and not res.ok)
@@ -2009,6 +2344,7 @@ class StageSuggestion:
     preview: dict[str, Any] = field(default_factory=dict)
     evidenced_fields: set[str] = field(default_factory=set)
     removed_fields: set[str] = field(default_factory=set)
+    extra_cover_origins: list[str] = field(default_factory=list)
 
 
 _REQUIRED_STAGE_FIELDS: dict[StageName, tuple[str, ...]] = {
@@ -2222,6 +2558,7 @@ def suggest_rules(
     check_dom_budget(soup, max_nodes=MAX_DOM_NODES)
     ctx_samples = all_samples or {}
 
+    extra_cover_origins: list[str] = []
     if stage == "search":
         detail_sample = ctx_samples.get("detail")
         existing_url_template = (
@@ -2239,12 +2576,14 @@ def suggest_rules(
         )
     elif stage == "detail":
         toc_sample = ctx_samples.get("toc")
-        rule, rationale, uncertainties, diags, preview, evidenced_fields, removed_fields = _suggest_detail_stage(
-            soup,
-            inferred_base,
-            sample,
-            toc_page_url=toc_sample.pageUrl if toc_sample else None,
-            allow_description_metadata=not (existing_stage or {}).get("description"),
+        rule, rationale, uncertainties, diags, preview, evidenced_fields, removed_fields, extra_cover_origins = (
+            _suggest_detail_stage(
+                soup,
+                inferred_base,
+                sample,
+                toc_page_url=toc_sample.pageUrl if toc_sample else None,
+                allow_description_metadata=not (existing_stage or {}).get("description"),
+            )
         )
     elif stage == "toc":
         content_sample = ctx_samples.get("content")
@@ -2273,7 +2612,443 @@ def suggest_rules(
         preview=preview,
         evidenced_fields=evidenced_fields,
         removed_fields=removed_fields,
+        extra_cover_origins=extra_cover_origins,
     )
+
+
+def _infer_explore_page_template(sample_url: str, soup: BeautifulSoup) -> str | None:
+    """Infer a safe {page} query/suffix template if explore HTML has a page-2 link on the same path."""
+    cur_parsed = urlparse(sample_url.split("#")[0])
+    cur_qs = parse_qsl(cur_parsed.query, keep_blank_values=True)
+    cur_qs_keys = {k.lower(): (k, v) for k, v in cur_qs}
+    for a in soup.select("a[href]"):
+        raw = str(a.get("href") or "").strip()
+        if not raw or raw.startswith(("javascript:", "#", "mailto:")):
+            continue
+        txt = a.get_text(" ", strip=True)
+        if txt not in ("2", "下一页", "下页", "下一頁", "Next"):
+            continue
+        target = urldefrag(urljoin(sample_url, raw))[0]
+        tp = urlparse(target)
+        if tp.scheme.lower() != cur_parsed.scheme.lower() or tp.netloc.lower() != cur_parsed.netloc.lower():
+            continue
+        t_qs = parse_qsl(tp.query, keep_blank_values=True)
+        # Case 1: ?page=2 on same path
+        if tp.path == cur_parsed.path and t_qs:
+            for k, v in t_qs:
+                if k.lower() in ("page", "p", "pg") and v == "2":
+                    if k.lower() in cur_qs_keys:
+                        return f"query:{k}"
+                    return f"append_query:{k}"
+        # Case 2: /cat/1/ -> /cat/1_2.html or /cat/1/2.html
+        if cur_parsed.path.endswith(".html") and re.search(r"_2\.html$", tp.path):
+            stem = cur_parsed.path[:-5]
+            if tp.path == f"{stem}_2.html":
+                return "suffix:_html"
+        if cur_parsed.path.endswith("_1.html") and tp.path == cur_parsed.path[:-7] + "_2.html":
+            return "replace:_1.html"
+        if cur_parsed.path.endswith("_1/") and tp.path == cur_parsed.path[:-3] + "_2/":
+            return "replace:_1/"
+        if cur_parsed.path.endswith("/1.html") and tp.path == cur_parsed.path[:-7] + "/2.html":
+            return "replace:/1.html"
+        if cur_parsed.path.endswith("/") and tp.path == cur_parsed.path + "2.html":
+            return "append:page.html"
+    return None
+
+
+def _apply_explore_page_template(url: str, mode: str | None) -> str:
+    clean = url.split("#")[0]
+    if not mode:
+        return clean
+    p = urlparse(clean)
+    if mode.startswith("query:"):
+        key = mode.split(":", 1)[1]
+        qs_pairs = parse_qsl(p.query, keep_blank_values=True)
+        new_parts = [f"{k}={{page}}" if k == key else f"{k}={v}" for k, v in qs_pairs]
+        return f"{p.scheme}://{p.netloc}{p.path}?{'&'.join(new_parts)}"
+    if mode.startswith("append_query:"):
+        key = mode.split(":", 1)[1]
+        sep = "&" if p.query else "?"
+        return f"{clean}{sep}{key}={{page}}"
+    if mode == "replace:_1.html" and p.path.endswith("_1.html"):
+        return f"{p.scheme}://{p.netloc}{p.path[:-7]}_{{page}}.html"
+    if mode == "replace:_1/" and p.path.endswith("_1/"):
+        return f"{p.scheme}://{p.netloc}{p.path[:-3]}_{{page}}/"
+    if mode == "replace:/1.html" and p.path.endswith("/1.html"):
+        return f"{p.scheme}://{p.netloc}{p.path[:-7]}/{{page}}.html"
+    if mode == "append:page.html" and p.path.endswith("/"):
+        return f"{p.scheme}://{p.netloc}{p.path}{{page}}.html"
+    if mode == "suffix:_html" and p.path.endswith(".html") and not p.path.endswith("_{page}.html"):
+        return f"{p.scheme}://{p.netloc}{p.path[:-5]}_{{page}}.html"
+    return clean
+
+
+def _url_skeleton(url: str) -> tuple[str, tuple[str, ...]]:
+    p = urlparse(url)
+    segs = [s for s in (p.path or "/").split("/") if s]
+    qkeys = tuple(sorted(k.lower() for k, _v in parse_qsl(p.query, keep_blank_values=True)))
+    # Skeleton: segment count + first non-numeric segment
+    if segs:
+        head = segs[0] if not re.match(r"^\d+$", segs[0]) else "<num>"
+        return f"{head}:{len(segs)}", qkeys
+    return "/", qkeys
+
+
+_SIBLING_SKIP_TITLES = frozenset({"首页", "主页", "网站首页", "上一页", "下一页", "下页", "上页", "尾页", "末页", "更多", "返回"})
+_SIBLING_SKIP_PATHS = (
+    "/book/",
+    "/info/",
+    "/novel/",
+    "/read/",
+    "/reader/",
+    "/chapter/",
+    "/user",
+    "/login",
+    "/register",
+    "/search",
+    "/mybook",
+    "/shelf",
+    "/history",
+    "/account",
+)
+_CATEGORY_HEAD_PREFIXES = ("c", "list", "sort", "class", "fenlei", "rank", "top", "shuku", "cat", "category", "type", "quanben", "wanjie")
+
+
+def _extract_sibling_explore_links(sample_url: str, soup: BeautifulSoup, base_url: str) -> list[dict[str, str]]:
+    """Discover sibling category/list links directly from the captured explore page HTML."""
+    allowed_origin = origin_of(base_url)
+    if not allowed_origin:
+        return []
+    sample_skel = _url_skeleton(sample_url)
+    sample_parsed = urlparse(sample_url)
+    sample_segs = [s for s in (sample_parsed.path or "/").split("/") if s]
+    sample_head = sample_segs[0].lower() if sample_segs else ""
+    sample_prefix = sample_head.split("_", 1)[0] if "_" in sample_head else sample_head
+
+    out: list[dict[str, str]] = []
+    seen_urls: set[str] = set()
+    for a in soup.find_all("a", href=True):
+        raw_href = str(a.get("href") or "").strip()
+        if not raw_href or raw_href.startswith(("javascript:", "#", "mailto:", "tel:")):
+            continue
+        title = re.sub(r"\s+", " ", a.get_text(" ", strip=True)).strip()
+        if not title or len(title) > 12:
+            continue
+        if title in _SIBLING_SKIP_TITLES or title.isdigit() or re.match(r"^第\d+页$", title):
+            continue
+        if any(tok in title for tok in ("::", "&&", "\r", "\n")):
+            continue
+        full = urldefrag(urljoin(sample_url, raw_href))[0]
+        if origin_of(full) != allowed_origin:
+            continue
+        if any(tok in full for tok in ("::", "&&", "\r", "\n")):
+            continue
+        fp = urlparse(full)
+        path_low = (fp.path or "/").lower()
+        if any(skip in path_low for skip in _SIBLING_SKIP_PATHS):
+            continue
+        if full in seen_urls:
+            continue
+        cand_skel = _url_skeleton(full)
+        cand_segs = [s for s in (fp.path or "/").split("/") if s]
+        cand_head = cand_segs[0].lower() if cand_segs else ""
+        cand_prefix = cand_head.split("_", 1)[0] if "_" in cand_head else cand_head
+        same_head = (
+            bool(sample_head)
+            and cand_head == sample_head
+            and sample_head in _CATEGORY_HEAD_PREFIXES
+        )
+        same_prefixed_head = (
+            bool(sample_prefix)
+            and sample_prefix == cand_prefix
+            and sample_prefix in _CATEGORY_HEAD_PREFIXES
+            and ("_" in sample_head or "_" in cand_head)
+        )
+        if cand_skel == sample_skel or same_head or same_prefixed_head:
+            seen_urls.add(full)
+            out.append({"title": title, "url": full})
+            if len(out) >= 20:
+                break
+    return out
+
+
+_KNOWN_BOOK_PREFIXES = frozenset({"b", "book", "books", "info", "novel", "n", "biquge", "xiaoshuo", "read", "ebook", "ebooks", "fiction"})
+
+
+def book_url_skeleton(url: str) -> str:
+    """Normalize a book/page URL path into a structural skeleton for cross-stage consistency checks.
+
+    Examples:
+      /b/367547           -> /b/<num>
+      /c/2                -> /c/<num>
+      /n/jiudingji/       -> /n/<slug>
+      /biquge/0_142/      -> /biquge/<num>_<num>
+      /21/                -> /<num>
+      /book/1.html        -> /book/<num>.html
+      /book/1/77.html     -> /book/<num>/<num>.html
+      /                   -> /
+    """
+    parsed = urlparse((url or "").strip())
+    segs = [s for s in (parsed.path or "/").split("/") if s]
+    if not segs:
+        return "/"
+    norm: list[str] = []
+    for idx, seg in enumerate(segs):
+        m_ext = re.match(r"^(\d+)(\.html?)$", seg, re.IGNORECASE)
+        if m_ext:
+            norm.append(f"<num>{m_ext.group(2).lower()}")
+        elif re.match(r"^\d+_\d+$", seg):
+            norm.append("<num>_<num>")
+        elif re.match(r"^\d+$", seg):
+            norm.append("<num>")
+        elif idx > 0 and segs[idx - 1].lower() in _KNOWN_BOOK_PREFIXES:
+            m_slug_ext = re.match(r"^([A-Za-z0-9_-]+)(\.html?)$", seg, re.IGNORECASE)
+            if m_slug_ext:
+                norm.append(f"<slug>{m_slug_ext.group(2).lower()}")
+            elif re.match(r"^[A-Za-z0-9_-]+$", seg) and seg.lower() not in ("index", "list", "all", "xiaoshuo", "catalog", "chapters"):
+                norm.append("<slug>")
+            else:
+                norm.append(seg.lower())
+        else:
+            norm.append(seg.lower())
+    return "/" + "/".join(norm)
+
+
+def suggest_explore_stage(
+    explore_sample: PageSample,
+    *,
+    base_url: str,
+    nav_links: list[dict[str, str]] | None = None,
+    detail_page_url: str | None = None,
+) -> tuple[dict[str, Any] | None, list[str]]:
+    """Infer a verified ExploreStage (categories + list/fields) from a captured explore page."""
+    if explore_sample.sampleFormat == "json":
+        return None, []
+    soup = BeautifulSoup(explore_sample.html, "lxml")
+    try:
+        check_dom_budget(soup, max_nodes=MAX_DOM_NODES)
+    except ValueError:
+        return None, []
+
+    allowed_origin = origin_of(base_url)
+    if not allowed_origin:
+        return None, []
+
+    page_tpl_mode = _infer_explore_page_template(explore_sample.pageUrl, soup)
+    sample_skel = _url_skeleton(explore_sample.pageUrl)
+
+    categories: list[dict[str, str]] = []
+    seen_urls: set[str] = set()
+
+    def _add_cat(title: str, raw_url: str) -> None:
+        if len(categories) >= 20:
+            return
+        t_clean = re.sub(r"\s+", " ", (title or "")).strip()
+        if not t_clean or len(t_clean) > 30 or any(tok in t_clean for tok in ("::", "&&", "\r", "\n")):
+            return
+        u_clean = (raw_url or "").split("#")[0].strip()
+        if any(tok in u_clean for tok in ("::", "&&", "\r", "\n")):
+            return
+        u_orig = origin_of(u_clean)
+        if u_orig != allowed_origin:
+            return
+        u_tpl = _apply_explore_page_template(u_clean, page_tpl_mode)
+        if u_tpl in seen_urls:
+            return
+        seen_urls.add(u_tpl)
+        categories.append({"title": t_clean, "url": u_tpl})
+
+    # Seed from nav_links matching the captured sample's URL skeleton (anti-blank-tab rule)
+    matched_nav: list[dict[str, str]] = []
+    if nav_links:
+        for item in nav_links:
+            if not isinstance(item, dict):
+                continue
+            nt = str(item.get("title") or "").strip()
+            nu = str(item.get("url") or "").strip()
+            if not nt or not nu:
+                continue
+            if nu.split("#")[0].rstrip("/") == explore_sample.pageUrl.split("#")[0].rstrip("/"):
+                _add_cat(nt, nu)
+            elif _url_skeleton(nu) == sample_skel:
+                matched_nav.append({"title": nt, "url": nu})
+    if not categories:
+        page_title = soup.title.get_text(" ", strip=True) if soup.title else ""
+        short_title = re.split(r"[-_|｜_]", page_title)[0].strip()[:12] or "发现"
+        _add_cat(short_title, explore_sample.pageUrl)
+    for item in matched_nav:
+        _add_cat(item["title"], item["url"])
+    # Self-discover sibling categories directly from explore HTML when nav_links is absent or sparse.
+    if len(categories) < 2:
+        for item in _extract_sibling_explore_links(explore_sample.pageUrl, soup, base_url):
+            _add_cat(item["title"], item["url"])
+
+    curated_explore = [
+        ".book-card",
+        ".book-item",
+        ".novel-item",
+        ".result-item",
+        "ul.grid > li",
+        "ol.grid > li",
+        "section.card ul > li",
+        "section.card",
+        ".rank-list li",
+        ".hot .item",
+        ".item",
+        ".list-item",
+        ".s-list li",
+        ".bd ul > li",
+        "ul.list > li",
+        "table tr:nth-child(n+2)",
+        ".caption",
+        ".partlist-info dl",
+    ]
+    dynamic_explore = _discover_search_list_selectors(soup, allow_recommendations=True)
+    ordered_lists: list[str] = []
+    for sel in curated_explore + dynamic_explore + ["ul > li", "dl"]:
+        if _is_valid_v1_selector(sel) and sel not in ordered_lists:
+            ordered_lists.append(sel)
+
+    detail_skel = book_url_skeleton(detail_page_url) if detail_page_url else None
+    cat_urls_norm = {c["url"].replace("{page}", "1").split("#")[0].rstrip("/") for c in categories}
+    sample_url_norm = explore_sample.pageUrl.split("#")[0].rstrip("/")
+    base_url_norm = base_url.split("#")[0].rstrip("/")
+
+    desc_selectors = [".intro", ".desc", ".description", ".summary", "dd.info p:last-child", "p.intro"]
+    cover_selectors = ["img.cover", ".cover img", "img"]
+
+    best_score = float("-inf")
+    best_stage: dict[str, Any] | None = None
+    best_cover_origins: list[str] = []
+
+    for list_sel in ordered_lists:
+        items = list(soup.select(list_sel))
+        if len(items) < 2:
+            continue
+        first_item = items[0]
+        combos = _search_field_candidates(first_item)
+        # Pick optional cover/desc selectors for this item
+        cover_rule: dict[str, Any] | None = None
+        cand_cover_origins: list[str] = []
+        for c_sel in cover_selectors:
+            c_matches = first_item.select(c_sel)
+            if not c_matches:
+                continue
+            picked = _pick_img_cover_attr(c_matches[0])
+            if picked is None:
+                continue
+            attr_name, raw_c = picked
+            if _PLACEHOLDER_IMG_RE.search(raw_c) or "book_default" in raw_c.lower():
+                continue
+            c_orig = origin_of(urljoin(explore_sample.pageUrl, raw_c))
+            if c_orig and c_orig != allowed_origin and c_orig.startswith(("http://", "https://")):
+                cand_cover_origins = [c_orig]
+            cover_rule = {"selector": c_sel, "extract": "attr", "attr": attr_name, "scope": "item"}
+            break
+
+        desc_sel, _ = _first_matching_selector(first_item, desc_selectors)
+        desc_rule = {"selector": desc_sel, "extract": "text", "scope": "item"} if desc_sel else None
+
+        for title_rule, book_url_rule, author_rule in combos[:8]:
+            exp_rule: dict[str, Any] = {
+                "method": "GET",
+                "charset": "utf-8",
+                "categories": categories,
+                "listSelector": list_sel,
+                "title": title_rule,
+                "bookUrl": book_url_rule,
+            }
+            if author_rule is not None:
+                exp_rule["author"] = author_rule
+            if cover_rule is not None:
+                exp_rule["coverUrl"] = cover_rule
+            if desc_rule is not None:
+                exp_rule["description"] = desc_rule
+
+            probe = _build_probe_spec(
+                base_url=base_url,
+                explore=exp_rule,
+                allowed_cover_origins=cand_cover_origins or None,
+            )
+            if probe is None:
+                # Retry without optional coverUrl / description if they broke validation
+                exp_rule.pop("coverUrl", None)
+                exp_rule.pop("description", None)
+                cand_cover_origins = []
+                probe = _build_probe_spec(base_url=base_url, explore=exp_rule)
+            if probe is None:
+                continue
+            res = test_explore_list(probe, explore_sample)
+            rows = res.extracted if isinstance(res.extracted, list) else []
+            if not rows:
+                continue
+            chrome_hits = sum(1 for el in items if _is_chrome_ancestor(el))
+            nav_or_cat_rows = 0
+            valid_rows = 0
+            for r in rows:
+                ru = str(r.get("bookUrl") or "").split("#")[0].rstrip("/")
+                rt = str(r.get("title") or "").strip()
+                if (
+                    not ru
+                    or ru in (base_url_norm, sample_url_norm)
+                    or ru in cat_urls_norm
+                    or _is_site_nav_or_social_link(rt, r.get("bookUrl"), explore_sample.pageUrl, base_url)
+                ):
+                    nav_or_cat_rows += 1
+                elif rt:
+                    valid_rows += 1
+            total = max(len(rows), 1)
+            first_u = str(rows[0].get("bookUrl") or "").split("#")[0].rstrip("/")
+            first_t = str(rows[0].get("title") or "").strip()
+            first_is_nav = (
+                not first_u
+                or first_u in (base_url_norm, sample_url_norm)
+                or first_u in cat_urls_norm
+                or _is_site_nav_or_social_link(first_t, rows[0].get("bookUrl"), explore_sample.pageUrl, base_url)
+            )
+            # Hard-reject lists starting with nav/homepage/category link or predominantly nav links.
+            if first_is_nav or (nav_or_cat_rows / total) >= 0.4 or valid_rows < 2:
+                continue
+
+            hint_rows = sum(1 for r in rows if _BOOK_URL_HINT_RE.search(str(r.get("bookUrl") or "")))
+            score = (100.0 if res.ok else -40.0)
+            score += 50.0 * (valid_rows / total)
+            score += 20.0 * (hint_rows / total)
+            score += min(20.0, valid_rows * 1.5)
+            score -= 80.0 * (chrome_hits / max(len(items), 1))
+            score -= 70.0 * (nav_or_cat_rows / total)
+            score += _selector_specificity_bonus(list_sel)
+            if detail_skel and detail_skel != "/":
+                skel_match_rows = sum(
+                    1 for r in rows if book_url_skeleton(str(r.get("bookUrl") or "")) == detail_skel
+                )
+                if skel_match_rows > 0:
+                    score += 35.0 * (skel_match_rows / total)
+                else:
+                    score -= 60.0
+            if rows[0].get("author"):
+                auth_len = len(str(rows[0]["author"]))
+                score += 15.0 if auth_len <= 30 else 3.0
+            first_title_len = len(str(rows[0].get("title") or ""))
+            if first_title_len > 90:
+                score -= 90.0
+            elif first_title_len > 45:
+                score -= 50.0
+            first_cover = str(rows[0].get("coverUrl") or "")
+            if first_cover and not _is_doubled_origin_url(first_cover):
+                if _PLACEHOLDER_IMG_RE.search(first_cover) or "book_default" in first_cover.lower():
+                    score -= 10.0
+                else:
+                    score += 15.0
+            if rows[0].get("description"):
+                score += 8.0
+
+            if res.ok and valid_rows >= 2 and score > best_score:
+                best_score = score
+                best_stage = exp_rule
+                best_cover_origins = list(cand_cover_origins)
+
+    return best_stage, best_cover_origins
 
 
 def suggest_full_spec(
@@ -2285,25 +3060,32 @@ def suggest_full_spec(
     base_spec: dict[str, Any] | None = None,
     all_context_samples: dict[StageName, PageSample] | None = None,
     content_continuation_samples: list[PageSample] | None = None,
+    explore_sample: PageSample | None = None,
+    explore_nav_links: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Generate a validated full SourceSpec v1 candidate from available stage samples."""
     clean_base = base_url.rstrip("/")
     source_base = copy.deepcopy(base_spec) if isinstance(base_spec, dict) else None
+    default_search: dict[str, Any] = {
+        "method": "GET",
+        "charset": "utf-8",
+        "urlTemplate": f"{clean_base}/search?q={{keyword}}",
+        "listSelector": ".book-card",
+        "title": {"selector": "a", "extract": "text", "scope": "item"},
+        "bookUrl": {"selector": "a", "extract": "attr", "attr": "href", "scope": "item"},
+    }
+    raw_base_search = (source_base or {}).get("search")
+    if isinstance(raw_base_search, dict):
+        merged_search = {**default_search, **copy.deepcopy(raw_base_search)}
+    else:
+        merged_search = default_search
     candidate: dict[str, Any] = {
         "schemaVersion": 1,
         "id": spec_id,
         "kind": "novel",
         "name": name,
         "baseUrl": clean_base,
-        "search": copy.deepcopy((source_base or {}).get("search"))
-        or {
-            "method": "GET",
-            "charset": "utf-8",
-            "urlTemplate": f"{clean_base}/search?q={{keyword}}",
-            "listSelector": ".book-card",
-            "title": {"selector": "a", "extract": "text", "scope": "item"},
-            "bookUrl": {"selector": "a", "extract": "attr", "attr": "href", "scope": "item"},
-        },
+        "search": merged_search,
         "detail": copy.deepcopy((source_base or {}).get("detail"))
         or {"title": {"selector": "h1", "extract": "text", "scope": "document"}},
         "toc": copy.deepcopy((source_base or {}).get("toc"))
@@ -2331,6 +3113,7 @@ def suggest_full_spec(
     heuristic_diags: list[Diagnostic] = []
     stage_previews: dict[str, Any] = {}
     suggestions_by_stage: dict[StageName, StageSuggestion] = {}
+    collected_cover_origins: list[str] = list(candidate.get("allowedCoverOrigins") or [])
 
     for stage_name in ("search", "detail", "toc", "content"):
         sample = samples.get(stage_name)  # type: ignore[arg-type]
@@ -2347,6 +3130,9 @@ def suggest_full_spec(
             content_continuation_samples=content_continuation_samples if stage_name == "content" else None,
         )
         suggestions_by_stage[stage_name] = suggestion  # type: ignore[index]
+        for orig in suggestion.extra_cover_origins:
+            if orig not in collected_cover_origins and len(collected_cover_origins) < 5:
+                collected_cover_origins.append(orig)
         candidate[stage_name] = _merge_stage_rule(
             stage_name,  # type: ignore[arg-type]
             existing_stage if isinstance(existing_stage, dict) else None,
@@ -2355,6 +3141,26 @@ def suggest_full_spec(
         rationales.append(suggestion.rationale)
         uncertainties.extend(suggestion.uncertainties)
         heuristic_diags.extend(suggestion.diagnostics)
+
+    if explore_sample is not None and candidate.get("explore") is None:
+        detail_ctx = context_samples.get("detail")
+        exp_rule, exp_cover_origins = suggest_explore_stage(
+            explore_sample,
+            base_url=clean_base,
+            nav_links=explore_nav_links,
+            detail_page_url=(detail_ctx.pageUrl if detail_ctx is not None else None),
+        )
+        if exp_rule is not None:
+            candidate["explore"] = exp_rule
+            rationales.append(
+                f"发现阶段匹配 '{exp_rule['listSelector']}'（{len(exp_rule['categories'])} 个分类）。"
+            )
+            for orig in exp_cover_origins:
+                if orig not in collected_cover_origins and len(collected_cover_origins) < 5:
+                    collected_cover_origins.append(orig)
+
+    if collected_cover_origins:
+        candidate["allowedCoverOrigins"] = collected_cover_origins[:5]
 
     validation = validate_source(candidate)
     diagnostics: list[Diagnostic] = list(validation.diagnostics)

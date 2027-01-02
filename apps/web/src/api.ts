@@ -35,6 +35,49 @@ export interface DiagnosticItem {
   message: string;
 }
 
+export interface EvalGate {
+  id: string;
+  label: string;
+  ok: boolean;
+  detail: string;
+}
+
+export interface EvalChecklistItem {
+  id: string;
+  label: string;
+  status: 'pass' | 'warn' | 'info';
+  detail: string;
+}
+
+export interface CrossCheckStep {
+  id: string;
+  label: string;
+  status: 'pass' | 'fail' | 'skip';
+  latencyMs: number;
+  error?: string | null;
+  bookUrl?: string;
+  bookTitle?: string;
+  chapterCount?: number;
+  bodyChars?: number;
+  bodySnippet?: string;
+  categoryTitle?: string;
+  url?: string;
+  matchCount?: number;
+  sampleTitles?: string[];
+  newBookCount?: number;
+}
+
+export interface CrossCheckResult {
+  ok: boolean;
+  executedCount: number;
+  passedCount: number;
+  failedCount: number;
+  skippedCount: number;
+  totalLatencyMs: number;
+  error?: string;
+  steps: CrossCheckStep[];
+}
+
 export interface EvalResult {
   ok: boolean;
   score: number;
@@ -44,6 +87,8 @@ export interface EvalResult {
   adapterErrors: DiagnosticItem[];
   adapterWarnings?: DiagnosticItem[];
   qualityWarnings?: DiagnosticItem[];
+  gates?: EvalGate[];
+  checklist?: EvalChecklistItem[];
   chainOk: boolean;
   chainResult: {
     ok: boolean;
@@ -294,6 +339,12 @@ export const api = {
 
   testProject: (id: string, body: { keyword?: string; spec?: any }) =>
     req<EvalResult>(`/api/projects/${id}/test`, { method: 'POST', body: JSON.stringify(body) }),
+
+  crossCheck: (id: string, body?: { spec?: any; timeoutSeconds?: number }) =>
+    req<CrossCheckResult>(`/api/projects/${id}/cross-check`, {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
+    }),
 
   generate: (id: string, body: { keyword?: string; instruction?: string; useAi: boolean; maxRounds?: number }) =>
     req<{ spec: Record<string, any> | null; eval: EvalResult | null; rounds: RoundTrace[]; usedAi: boolean; project: ProjectDetail }>(

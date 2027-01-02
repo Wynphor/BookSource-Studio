@@ -34,7 +34,10 @@ _TOC_ITEM_SELECTORS = (
     "#list dd a",
     ".chapter-list a",
 )
-_CHAPTER_PATH_RE = re.compile(r"/(?:read|reader|chapter)/\S+|/book/\d+/\d+\.html", re.IGNORECASE)
+_CHAPTER_PATH_RE = re.compile(
+    r"/(?:read|reader|chapter)/\S+|/book/\d+/\d+\.html|/\d{1,4}_\d{1,8}/\d+\.html|/\d{1,4}/\d{2,8}/\d+\.html",
+    re.IGNORECASE,
+)
 _CONTENT_SELECTORS = (
     "#reader-content",
     "#content",
@@ -138,6 +141,11 @@ def _extract_main_prose(html: str) -> str:
     return best
 
 
+def _format_exc(exc: Exception) -> str:
+    msg = str(exc).strip()
+    return f"{type(exc).__name__}: {msg}" if msg else type(exc).__name__
+
+
 def _build_issue(code: str, severity: Literal["error", "warning"], message: str) -> dict[str, str]:
     return {"code": code, "severity": severity, "message": message}
 
@@ -183,7 +191,9 @@ async def preflight_site(
             res["verdictLabel"] = "建议放弃"
             first_err = next(i for i in issues if i["severity"] == "error")
             res["reason"] = first_err["message"]
-        elif res["searchMode"] != "none" or res["exploreCount"] >= 2:
+        elif res["searchMode"] != "none" or (
+            res["exploreCount"] >= 2 and res["proseChars"] is not None and res["proseChars"] >= 60
+        ):
             res["verdict"] = "recommended"
             res["verdictLabel"] = "推荐生成"
             parts: list[str] = []
@@ -194,6 +204,18 @@ async def preflight_site(
             if res["proseChars"] is not None:
                 parts.append(f"正文抽检正常 ({res['proseChars']} 字)")
             res["reason"] = "、".join(parts) if parts else "页面为干净静态 HTML，适合生成声明式书源。"
+        elif res["searchMode"] == "none" and res["exploreCount"] >= 2 and res["proseChars"] is None:
+            res["verdict"] = "caution"
+            res["verdictLabel"] = "谨慎尝试"
+            if not any(i["code"] == "NO_STATIC_PROSE_AND_NO_SEARCH" for i in issues):
+                issues.append(
+                    _build_issue(
+                        "NO_STATIC_PROSE_AND_NO_SEARCH",
+                        "warning",
+                        "首页无自动搜索表单且未抽检到静态正文，可能是纯 API/前端渲染大站，建议人工确认。",
+                    )
+                )
+            res["reason"] = "首页无自动搜索表单且未抽检到静态正文，可能是纯 API/前端渲染大站，建议人工确认。"
         else:
             res["verdict"] = "caution"
             res["verdictLabel"] = "谨慎尝试"
@@ -220,7 +242,7 @@ async def preflight_site(
             profiles_root=profiles_root,
         )
     except Exception as exc:
-        issues.append(_build_issue("FETCH_ERROR", "error", f"请求首页失败：{exc}"))
+        issues.append(_build_issue("FETCH_ERROR", "error", f"请求首页失败：{_format_exc(exc)}"))
         return _finish()
 
     res["finalUrl"] = home.final_url
@@ -375,7 +397,7 @@ async def preflight_site(
                         )
                     )
         except Exception as exc:
-            issues.append(_build_issue("SAMPLE_FETCH_WARNING", "warning", f"抽检详情/正文失败：{exc}"))
+            issues.append(_build_issue("SAMPLE_FETCH_WARNING", "warning", f"抽检详情/正文失败：{_format_exc(exc)}"))
 
     return _finish()
 

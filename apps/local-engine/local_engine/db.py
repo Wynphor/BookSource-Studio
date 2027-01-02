@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS snapshots (
     final_url TEXT,
     request_method TEXT NOT NULL DEFAULT 'GET',
     request_body_sha256 TEXT,
+    request_meta_json TEXT,
     charset TEXT NOT NULL DEFAULT 'utf-8',
     fetch_mode TEXT NOT NULL DEFAULT 'http',
     sample_format TEXT NOT NULL DEFAULT 'html',
@@ -114,6 +115,9 @@ class StudioDB:
     def _init_schema(self) -> None:
         with self._lock, self._connect() as conn:
             conn.executescript(SCHEMA_SQL)
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(snapshots)").fetchall()}
+            if "request_meta_json" not in cols:
+                conn.execute("ALTER TABLE snapshots ADD COLUMN request_meta_json TEXT")
 
     # ── Settings ─────────────────────────────────────────────────────────────
 
@@ -277,6 +281,7 @@ class StudioDB:
                 "finalUrl": s["final_url"],
                 "requestMethod": s["request_method"],
                 "requestBodySha256": s["request_body_sha256"],
+                "requestMeta": _loads_opt(s["request_meta_json"]),
                 "charset": s["charset"],
                 "fetchMode": s["fetch_mode"],
                 "sampleFormat": s["sample_format"],
@@ -374,6 +379,7 @@ class StudioDB:
         final_url: str | None = None,
         request_method: str = "GET",
         request_body_sha256: str | None = None,
+        request_meta: dict[str, Any] | None = None,
         charset: str = "utf-8",
         fetch_mode: str = "http",
         sample_format: str = "html",
@@ -382,6 +388,7 @@ class StudioDB:
         raw = html.encode("utf-8")
         sha = hashlib.sha256(raw).hexdigest()
         byte_size = len(raw)
+        request_meta_json = json.dumps(request_meta, ensure_ascii=False) if isinstance(request_meta, dict) else None
         proj_dir = self.snapshots_dir / project_id
         proj_dir.mkdir(parents=True, exist_ok=True)
         ext = "json" if sample_format == "json" else "html"
@@ -412,14 +419,15 @@ class StudioDB:
                 """
                 INSERT INTO snapshots(
                     id, project_id, stage, page_index, page_url, final_url,
-                    request_method, request_body_sha256, charset, fetch_mode,
+                    request_method, request_body_sha256, request_meta_json, charset, fetch_mode,
                     sample_format, html_path, sha256, byte_size, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(project_id, stage, page_index) DO UPDATE SET
                     page_url=excluded.page_url,
                     final_url=excluded.final_url,
                     request_method=excluded.request_method,
                     request_body_sha256=excluded.request_body_sha256,
+                    request_meta_json=excluded.request_meta_json,
                     charset=excluded.charset,
                     fetch_mode=excluded.fetch_mode,
                     sample_format=excluded.sample_format,
@@ -437,6 +445,7 @@ class StudioDB:
                     final_url or page_url,
                     request_method.upper(),
                     request_body_sha256,
+                    request_meta_json,
                     charset,
                     fetch_mode,
                     sample_format,
@@ -462,6 +471,7 @@ class StudioDB:
             "finalUrl": final_url or page_url,
             "requestMethod": request_method.upper(),
             "requestBodySha256": request_body_sha256,
+            "requestMeta": request_meta,
             "charset": charset,
             "fetchMode": fetch_mode,
             "sampleFormat": sample_format,
@@ -469,6 +479,18 @@ class StudioDB:
             "byteSize": byte_size,
             "createdAt": now,
         }
+
+    def load_search_request_meta(self, project_id: str) -> dict[str, Any] | None:
+        """Return persisted search request metadata (method/urlTemplate/charset/formFields) for stage search[0]."""
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT request_meta_json FROM snapshots WHERE project_id=? AND stage='search' AND page_index=0",
+                (project_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        parsed = _loads_opt(row["request_meta_json"])
+        return parsed if isinstance(parsed, dict) else None
 
     def load_stage_samples(self, project_id: str) -> dict[str, list[PageSample]]:
         """Load all persisted snapshots for a project grouped by stage, ordered by page_index."""

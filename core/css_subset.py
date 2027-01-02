@@ -13,7 +13,7 @@ from bs4 import BeautifulSoup, Tag
 MAX_SELECTOR_LENGTH = 160
 MAX_SELECTOR_BRANCHES = 6
 MAX_COMBINATORS = 16
-MAX_DOM_NODES = 5000
+MAX_DOM_NODES = 25000
 
 _FORBIDDEN_SELECTOR_RE = re.compile(
     r"[\r\n{};]|::",

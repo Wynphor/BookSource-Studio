@@ -18,6 +18,7 @@ from core.source_spec import validate_source
 
 from .ai_engine import OpenAICompatibleClient, evaluate_spec, run_ai_repair, run_auto_generate_loop
 from .config import EngineConfig, ensure_data_dirs
+from .cross_check import run_live_cross_check
 from .db import StudioDB
 from .fetcher import auto_crawl_stages, fetch_page, open_interactive_browser
 from .legado_phone import build_share_payload, push_to_legado_web, test_legado_web
@@ -84,11 +85,17 @@ class TestBody(BaseModel):
     spec: dict[str, Any] | None = None
 
 
+class CrossCheckBody(BaseModel):
+    spec: dict[str, Any] | None = None
+    timeoutSeconds: float = Field(default=12.0, ge=3.0, le=25.0)
+
+
 class GenerateBody(BaseModel):
     keyword: str = ""
     instruction: str = ""
     useAi: bool = True
     maxRounds: int = Field(default=3, ge=1, le=5)
+    skipAiIfHeuristicOk: bool = True
 
 
 class RepairBody(BaseModel):
@@ -379,6 +386,7 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
                 final_url=fp.final_url,
                 request_method=fp.request_method,
                 request_body_sha256=fp.request_body_sha256,
+                request_meta=fp.request_meta,
                 charset=fp.charset,
                 fetch_mode=fp.fetch_mode,
                 sample_format=fp.sample_format,
@@ -417,6 +425,25 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
         db.update_project(project_id, spec=spec_dict if body.spec is not None else None, last_keyword=kw, last_test=ev)
         return ev
 
+    @app.post("/api/projects/{project_id}/cross-check")
+    async def cross_check_project(project_id: str, body: CrossCheckBody | None = None) -> dict[str, Any]:
+        proj = db.get_project(project_id)
+        if proj is None:
+            raise HTTPException(status_code=404, detail="Project not found")
+        spec_dict = (body.spec if body and body.spec is not None else proj["spec"])
+        if not isinstance(spec_dict, dict):
+            raise HTTPException(status_code=422, detail="Project has no SourceSpec yet")
+        samples = db.load_stage_samples(project_id)
+        timeout_sec = float(body.timeoutSeconds) if body else 12.0
+        return await run_live_cross_check(
+            spec_dict,
+            samples,
+            profiles_root=profiles_root,
+            timeout=timeout_sec,
+            verify_ssl=cfg.verify_ssl,
+            browser_channel=cfg.browser_channel,
+        )
+
     @app.post("/api/projects/{project_id}/generate")
     async def generate_project_spec(project_id: str, body: GenerateBody) -> dict[str, Any]:
         proj = db.get_project(project_id)
@@ -427,6 +454,7 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
             raise HTTPException(status_code=422, detail="请先采集或粘贴至少一个页面样本")
         kw = body.keyword.strip() or proj["lastKeyword"]
         ai_client = _build_ai_client(db) if body.useAi else None
+        search_request_meta = db.load_search_request_meta(project_id)
         out = await run_auto_generate_loop(
             ai_client=ai_client,
             stage_samples=samples,
@@ -437,6 +465,8 @@ def create_app(config: EngineConfig | None = None) -> FastAPI:
             instruction=body.instruction,
             use_ai=body.useAi,
             max_rounds=body.maxRounds,
+            skip_ai_if_heuristic_ok=(body.skipAiIfHeuristicOk and not body.instruction.strip()),
+            search_request_meta=search_request_meta,
         )
         if out.get("spec") is not None:
             db.update_project(

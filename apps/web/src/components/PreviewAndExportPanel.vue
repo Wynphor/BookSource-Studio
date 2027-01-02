@@ -2,6 +2,7 @@
 import { ref, computed, watch } from 'vue';
 import {
   api,
+  type CrossCheckResult,
   type EvalResult,
   type LegadoSharePayload,
   type ProjectDetail,
@@ -20,6 +21,7 @@ const emit = defineEmits<{
 const activeTab = ref<'search' | 'explore' | 'detail' | 'toc' | 'content' | 'diag'>('toc');
 const runningGen = ref(false);
 const runningTest = ref(false);
+const runningCrossCheck = ref(false);
 const runningRepair = ref(false);
 const runningReader = ref(false);
 const pushingPhone = ref(false);
@@ -29,6 +31,7 @@ const exporting = ref(false);
 const repairInstruction = ref('');
 const rounds = ref<RoundTrace[]>([]);
 const evalResult = ref<EvalResult | null>(props.project.lastTest);
+const crossCheckResult = ref<CrossCheckResult | null>(null);
 const readerResult = ref<ReaderVerifyResult | null>(props.project.readerTest);
 const pushResult = ref<PushLegadoResult | null>(null);
 const exportedJson = ref('');
@@ -42,6 +45,7 @@ const selectedLanIp = ref('');
 
 watch(() => props.project.id, () => {
   evalResult.value = props.project.lastTest;
+  crossCheckResult.value = null;
   readerResult.value = props.project.readerTest;
   pushResult.value = null;
   rounds.value = [];
@@ -63,6 +67,9 @@ watch(() => props.project.spec, () => {
 const stagesData = computed(() => evalResult.value?.chainResult?.stages || {});
 
 const qualityWarnings = computed(() => evalResult.value?.qualityWarnings || []);
+const gates = computed(() => evalResult.value?.gates || []);
+const gatesPassedCount = computed(() => gates.value.filter(g => g.ok).length);
+const checklist = computed(() => evalResult.value?.checklist || []);
 
 const allDiags = computed(() => {
   if (!evalResult.value) return [];
@@ -114,11 +121,31 @@ async function runTest() {
   try {
     const ev = await api.testProject(props.project.id, { keyword: props.project.lastKeyword });
     evalResult.value = ev;
-    emit('status', ev.ok ? '四段联测通过' : '联测发现问题，请看诊断标签', !ev.ok);
+    emit('status', ev.ok ? '四段联测与硬门禁全部通过' : '联测发现未通过门禁，请看诊断标签', !ev.ok);
   } catch (e: any) {
     emit('status', `测试失败：${e.message}`, true);
   } finally {
     runningTest.value = false;
+  }
+}
+
+async function runCrossCheck() {
+  runningCrossCheck.value = true;
+  crossCheckResult.value = null;
+  try {
+    const res = await api.crossCheck(props.project.id);
+    crossCheckResult.value = res;
+    emit(
+      'status',
+      res.ok
+        ? `在线抽检通过 (${res.passedCount}/${res.executedCount}, ${res.totalLatencyMs}ms)`
+        : `在线抽检发现问题 (${res.failedCount} 项失败)`,
+      !res.ok,
+    );
+  } catch (e: any) {
+    emit('status', `在线抽检失败：${e.message}`, true);
+  } finally {
+    runningCrossCheck.value = false;
   }
 }
 
@@ -253,7 +280,12 @@ async function verifyInReader() {
     <div class="card-title">
       <span>3. 生成、AI 自修与结果预览</span>
       <span v-if="evalResult" :class="['badge', evalResult.ok ? 'ok' : 'err']">
-        {{ evalResult.ok ? '全部通过' : '未通过' }} · 得分 {{ evalResult.score }}
+        <template v-if="gates.length">
+          硬门禁 {{ gatesPassedCount }}/{{ gates.length }} {{ evalResult.ok ? '通过' : '未通过' }}
+        </template>
+        <template v-else>
+          {{ evalResult.ok ? '全部通过' : '未通过' }} · 排序分 {{ evalResult.score }}
+        </template>
       </span>
     </div>
 
@@ -272,6 +304,57 @@ async function verifyInReader() {
       <button :disabled="runningTest || !project.spec" @click="runTest">
         {{ runningTest ? '测试中...' : '运行四段测试' }}
       </button>
+      <button :disabled="runningCrossCheck || !project.spec" @click="runCrossCheck">
+        {{ runningCrossCheck ? '抽检中...' : '在线抽检 (第2本书/第2分类/第2页)' }}
+      </button>
+    </div>
+
+    <div v-if="gates.length || checklist.length" class="notice" style="margin-bottom: 12px; display: flex; flex-direction: column; gap: 6px;">
+      <div v-if="gates.length" class="row" style="flex-wrap: wrap; gap: 6px;">
+        <span
+          v-for="g in gates"
+          :key="g.id"
+          :class="['badge', g.ok ? 'ok' : 'err']"
+          :title="g.detail"
+        >
+          {{ g.ok ? '✓' : '✕' }} {{ g.label }}
+        </span>
+      </div>
+      <div v-if="checklist.length" class="row" style="flex-wrap: wrap; gap: 8px; font-size: 12px;">
+        <span
+          v-for="c in checklist"
+          :key="c.id"
+          :style="{ color: c.status === 'pass' ? 'var(--ok)' : c.status === 'warn' ? 'var(--warn)' : 'var(--muted)' }"
+          :title="c.detail"
+        >
+          {{ c.status === 'pass' ? '●' : c.status === 'warn' ? '▲' : '○' }} {{ c.label }}：{{ c.detail }}
+        </span>
+      </div>
+    </div>
+
+    <div v-if="crossCheckResult" class="notice" :class="crossCheckResult.ok ? 'ok' : 'err'" style="margin-bottom: 12px; display: flex; flex-direction: column; gap: 6px;">
+      <div class="row" style="justify-content: space-between;">
+        <strong>
+          在线抽检：{{ crossCheckResult.ok ? '通过' : '未通过' }}
+          ({{ crossCheckResult.passedCount }}/{{ crossCheckResult.executedCount }} 实测，跳过 {{ crossCheckResult.skippedCount }})
+        </strong>
+        <span class="muted" style="font-size: 11.5px;">{{ crossCheckResult.totalLatencyMs }}ms</span>
+      </div>
+      <div v-for="step in crossCheckResult.steps" :key="step.id" style="font-size: 12px;">
+        <span :class="['badge', step.status === 'pass' ? 'ok' : step.status === 'fail' ? 'err' : '']" style="margin-right: 6px;">
+          {{ step.status === 'pass' ? '✓' : step.status === 'fail' ? '✕' : '跳过' }} {{ step.label }}
+        </span>
+        <span v-if="step.status === 'pass' && step.id === 'second_book'">
+          《{{ step.bookTitle }}》· {{ step.chapterCount }} 章 · {{ step.bodyChars }} 字 ({{ step.latencyMs }}ms)
+        </span>
+        <span v-else-if="step.status === 'pass' && step.id === 'second_category'">
+          「{{ step.categoryTitle }}」命中 {{ step.matchCount }} 条：{{ (step.sampleTitles || []).join(' / ') }} ({{ step.latencyMs }}ms)
+        </span>
+        <span v-else-if="step.status === 'pass' && step.id === 'explore_page2'">
+          「{{ step.categoryTitle }}」第2页新增 {{ step.newBookCount }} 本 / 共 {{ step.matchCount }} 条 ({{ step.latencyMs }}ms)
+        </span>
+        <span v-else class="muted">{{ step.error }}</span>
+      </div>
     </div>
 
     <div class="row" style="margin-bottom: 12px;">
@@ -412,18 +495,7 @@ async function verifyInReader() {
       <div v-if="showShare" class="card" style="margin-top: 10px; background: var(--panel-alt);">
         <div v-if="loadingShare" class="muted">正在生成二维码与导入链接...</div>
         <template v-else-if="shareData">
-          <div v-if="qualityWarnings.length" style="display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px;">
-      <div
-        v-for="(w, i) in qualityWarnings"
-        :key="`qw-${i}`"
-        :class="['notice', w.severity === 'error' ? 'err' : '']"
-        :style="w.severity === 'error' ? '' : 'border-color: rgba(241, 196, 15, 0.45); color: var(--warn);'"
-      >
-        <strong>[{{ w.code }}]</strong> {{ w.message }}
-      </div>
-    </div>
-
-    <div class="tabs">
+          <div class="tabs">
             <button :class="['tab', { active: shareTab === 'offline' }]" @click="shareTab = 'offline'">
               离线 JSON 二维码（零网络 / 免防火墙）
             </button>

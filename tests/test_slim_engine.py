@@ -870,5 +870,856 @@ async def test_preflight_api_batch_classifies_sites(tmp_path: Path) -> None:
         t.join(timeout=5.0)
 
 
+def test_numeric_biquge_book_links_and_empty_timeout_error_formatting() -> None:
+    from local_engine.fetcher import _pick_book_link_from_homepage
+    from local_engine.preflight import _format_exc, _pick_toc_or_chapter_links
+
+    assert (
+        _pick_book_link_from_homepage(
+            "https://www.xbiquge.info/",
+            '<a href="/list1/">玄幻</a><a href="/55/55775/">测试书</a>',
+        )
+        == "https://www.xbiquge.info/55/55775/"
+    )
+    assert (
+        _pick_book_link_from_homepage(
+            "https://www.biqu.example/",
+            '<a href="/12_12345/">数字书</a>',
+        )
+        == "https://www.biqu.example/12_12345/"
+    )
+    assert _pick_toc_or_chapter_links(
+        "https://www.xbiquge.info/55/55775/",
+        '<a href="/55/55775/123456.html">第一章</a>',
+    )[0] == "https://www.xbiquge.info/55/55775/123456.html"
+    assert _pick_toc_or_chapter_links(
+        "https://www.biqu.example/12_12345/",
+        '<a href="/12_12345/999.html">第一章</a>',
+    )[0] == "https://www.biqu.example/12_12345/999.html"
+    assert _format_exc(httpx.ReadTimeout("")) == "ReadTimeout"
+    assert _format_exc(RuntimeError("boom")) == "RuntimeError: boom"
+
+
+def test_infer_search_form_includes_select_default_option() -> None:
+    from local_engine.fetcher import _infer_search_form
+
+    html = (
+        '<form action="/s.php" method="post">'
+        '<select name="type">'
+        '<option value="author">作者</option>'
+        '<option selected value="articlename">书名</option>'
+        '</select>'
+        '<input type="hidden" name="page" value="1">'
+        '<input type="text" name="s" placeholder="请输入书名">'
+        '<button type="submit">搜索</button>'
+        '</form>'
+    )
+    info = _infer_search_form("https://www.biqu.example/", html)
+    assert info is not None
+    method, action, kw_param, static_fields = info
+    assert method == "POST"
+    assert action == "https://www.biqu.example/s.php"
+    assert kw_param == "s"
+    assert {"name": "page", "value": "1"} in static_fields
+    assert {"name": "type", "value": "articlename"} in static_fields
+
+
+def test_heuristic_explore_cover_origins_and_watermarks_zero_ai() -> None:
+    from core.heuristics import auto_detect_content_replace_regex, suggest_full_spec
+
+    base = "https://novel.example.test"
+    prose = "这是一段足够长的正常中文小说正文内容，用于验证自动水印清理后仍保留完整章节文本。" * 4
+    body_with_wm = f"天才一秒记住本站地址，最快更新无广告！\n{prose}\n(本章完)"
+    wm_rules = auto_detect_content_replace_regex(body_with_wm)
+    assert len(wm_rules) >= 2
+
+    samples = {
+        "search": PageSample(
+            stage="search",
+            pageUrl=f"{base}/search?s=%E6%B5%8B%E8%AF%95",
+            html=(
+                '<ul class="search">'
+                '<li class="fen"><span>书名</span><span>作者</span></li>'
+                '<li><span class="name"><a href="/book/1/">测试之书</a></span><span class="zuo"><a href="/author/a">甲</a></span></li>'
+                '</ul>'
+            ),
+        ),
+        "detail": PageSample(
+            stage="detail",
+            pageUrl=f"{base}/book/1/",
+            html=(
+                '<h1 class="book-title">测试之书</h1>'
+                '<div id="intro">一本好书简介。</div>'
+                '<div id="fmimg"><img src="/static/loading.gif" data-original="https://img.cdn.test/1.jpg"></div>'
+                '<meta property="og:image" content="https://novel.example.testhttps://img.cdn.test/bad.jpg">'
+            ),
+        ),
+        "toc": PageSample(
+            stage="toc",
+            pageUrl=f"{base}/book/1/",
+            html=(
+                '<dl class="chapter-list"><dt>最新章节</dt><dd><a href="/book/1/9.html">第9章</a></dd></dl>'
+                '<dl class="chapter-list"><dt>正文</dt>'
+                '<dd><a href="/book/1/1.html">第1章</a></dd>'
+                '<dd><a href="/book/1/2.html">第2章</a></dd>'
+                '<dd><a href="/book/1/3.html">第3章</a></dd>'
+                '</dl>'
+            ),
+        ),
+        "content": PageSample(
+            stage="content",
+            pageUrl=f"{base}/book/1/1.html",
+            html=f'<h1>第1章</h1><div id="booktxt">{body_with_wm}</div>',
+        ),
+    }
+    explore_sample = PageSample(
+        stage="explore",
+        pageUrl=f"{base}/c/1?page=1",
+        html=(
+            '<div class="item"><h3><a href="/book/1/">测试之书</a></h3><img data-original="https://img.cdn.test/1.jpg" src="/loading.gif"></div>'
+            '<div class="item"><h3><a href="/book/2/">另一本书</a></h3><img data-original="https://img.cdn.test/2.jpg" src="/loading.gif"></div>'
+            '<a href="/c/1?page=2">下一页</a>'
+        ),
+    )
+    nav_links = [
+        {"title": "玄幻", "url": f"{base}/c/1?page=1"},
+        {"title": "都市", "url": f"{base}/c/2?page=1"},
+    ]
+    out = suggest_full_spec(
+        samples,
+        base_url=base,
+        name="综合启发式测试",
+        spec_id="aaaaaaaa-bbbb-4ccc-8ddd-111111111111",
+        explore_sample=explore_sample,
+        explore_nav_links=nav_links,
+    )
+    assert out["schemaValid"] is True
+    spec = out["candidateSpec"]
+    assert "https://img.cdn.test" in (spec.get("allowedCoverOrigins") or [])
+    assert spec["detail"]["coverUrl"]["attr"] == "data-original"
+    assert spec.get("content", {}).get("replaceRegex")
+    assert spec.get("explore") is not None
+    assert len(spec["explore"]["categories"]) == 2
+    assert "{page}" in spec["explore"]["categories"][0]["url"]
+
+
+def test_sanitize_ai_spec_candidate_fixes_weak_llm_mistakes() -> None:
+    from local_engine.ai_engine import sanitize_ai_spec_candidate
+
+    dirty = {
+        "schemaVersion": 1,
+        "id": "aaaaaaaa-bbbb-4ccc-8ddd-222222222222",
+        "kind": "novel",
+        "name": "弱模型修正",
+        "baseUrl": "https://weak.example.test",
+        "extraTopKey": "drop_me",
+        "search": {
+            "method": "GET",
+            "charset": "utf-8",
+            "urlTemplate": "https://weak.example.test/search?q={keyword}",
+            "listSelector": ".card",
+            "title": {"selector": "a", "extract": "html", "attr": "title", "scope": "item", "unknownKey": 123},
+            "bookUrl": {"selector": "a", "extract": "attr", "attr": "href", "scope": "item"},
+            "coverUrl": {"selector": "img", "extract": "attr", "attr": "src", "scope": "item"},
+            "latestChapter": {"selector": ".latest", "extract": "text", "scope": "item"},
+            "description": {"selector": ".desc", "extract": "text", "scope": "item"},
+        },
+        "detail": {
+            "title": {
+                "selector": "h1",
+                "extract": "text",
+                "scope": "document",
+                "regex": {"pattern": "《|》", "replacement": ""},
+            }
+        },
+        "toc": {
+            "listSelector": "#toc a",
+            "title": {"selector": "a", "extract": "text", "scope": "self", "regex": "第.+章"},
+            "chapterUrl": {"selector": "a", "extract": "attr", "attr": "href", "scope": "self"},
+        },
+        "content": {
+            "body": {"selector": "#content", "extract": "text", "scope": "document"},
+        },
+    }
+    clean = sanitize_ai_spec_candidate(dirty)
+    assert "extraTopKey" not in clean
+    assert "coverUrl" not in clean["search"]
+    assert "latestChapter" not in clean["search"]
+    assert "description" not in clean["search"]
+    assert clean["search"]["title"]["extract"] == "text"
+    assert "attr" not in clean["search"]["title"]
+    assert "unknownKey" not in clean["search"]["title"]
+    assert "regex" not in clean["detail"]["title"]
+    assert clean["detail"]["title"]["replaceRules"] == [{"pattern": "《|》", "replacement": ""}]
+    assert "selector" not in clean["toc"]["title"]
+    assert clean["toc"]["title"]["regex"] == {"pattern": "第.+章", "group": 0}
+    assert "selector" not in clean["toc"]["chapterUrl"]
+
+
+@pytest.mark.asyncio
+async def test_auto_generate_skips_ai_when_heuristic_passes_and_supports_patch_repair() -> None:
+    from local_engine.ai_engine import OpenAICompatibleClient, run_auto_generate_loop
+
+    base = "https://patch.example.test"
+    prose = "这是一段足够长的正常中文小说正文内容，适合手机端 Legado 直接阅读测试。" * 4
+    good_samples = {
+        "search": [
+            PageSample(
+                stage="search",
+                pageUrl=f"{base}/search?q=%E7%88%B1",
+                html='<div class="book-card"><a class="book-link" href="/book/1">爱之歌</a></div>',
+            )
+        ],
+        "detail": [PageSample(stage="detail", pageUrl=f"{base}/book/1", html='<h1>爱之歌</h1><a class="toc-entry" href="/toc/1">目录</a>')],
+        "toc": [PageSample(stage="toc", pageUrl=f"{base}/toc/1", html='<ul id="chapter-list"><li><a href="/ch/1">第一章</a></li></ul>')],
+        "content": [PageSample(stage="content", pageUrl=f"{base}/ch/1", html=f'<div id="chapter-content">{prose}</div>')],
+    }
+
+    class BoomAI(OpenAICompatibleClient):
+        async def chat_json(self, messages: list[dict[str, str]], *, temperature: float = 0.1) -> dict[str, Any]:
+            raise AssertionError("AI should have been skipped when heuristics passed cleanly!")
+
+    skipped = await run_auto_generate_loop(
+        ai_client=BoomAI(base_url="http://127.0.0.1:9999/v1", api_key="k", model="m"),
+        stage_samples=good_samples,
+        base_url=base,
+        name="跳过AI测试",
+        keyword="爱",
+        use_ai=True,
+        skip_ai_if_heuristic_ok=True,
+    )
+    assert skipped["usedAi"] is False
+    assert skipped["skippedAiReason"] == "heuristic_ok"
+    assert skipped["eval"]["ok"] is True
+
+    # Now test patch-mode repair when content container has a custom selector heuristics miss
+    custom_samples = dict(good_samples)
+    custom_samples["content"] = [
+        PageSample(
+            stage="content",
+            pageUrl=f"{base}/ch/1",
+            html=f'<div id="weird-novel-box-99">{prose}</div>',
+        )
+    ]
+    calls: list[list[dict[str, str]]] = []
+
+    class PatchAI(OpenAICompatibleClient):
+        async def chat_json(self, messages: list[dict[str, str]], *, temperature: float = 0.1) -> dict[str, Any]:
+            calls.append(messages)
+            return {
+                "patch": {
+                    "content": {
+                        "body": {"selector": "#weird-novel-box-99", "extract": "text", "scope": "document"}
+                    }
+                },
+                "summary": "仅修复 content.body",
+            }
+
+    repaired = await run_auto_generate_loop(
+        ai_client=PatchAI(base_url="http://127.0.0.1:9999/v1", api_key="k", model="m"),
+        stage_samples=custom_samples,
+        base_url=base,
+        name="补丁修复测试",
+        keyword="爱",
+        use_ai=True,
+        skip_ai_if_heuristic_ok=True,
+    )
+    assert repaired["usedAi"] is True
+    assert repaired["eval"]["ok"] is True
+    assert repaired["spec"]["content"]["body"]["selector"] == "#weird-novel-box-99"
+    assert repaired["spec"]["search"]["listSelector"] == ".book-card"
+    assert len(calls) == 1
+
+
+def test_detail_toc_url_never_hardcodes_book_specific_href_and_eval_flags_it() -> None:
+    from core.heuristics import suggest_full_spec
+
+    base = "https://tocclean.example.test"
+    # Case A: book-specific href with Chinese text "打开目录" -> must use reusable CSS or XPath, NOT a[href='/newbook/244552/']
+    samples = {
+        "detail": PageSample(
+            stage="detail",
+            pageUrl=f"{base}/book/244552/",
+            html=(
+                '<h1>测试小说</h1>'
+                '<div class="btns"><a href="/newbook/244552/">打开目录</a></div>'
+            ),
+        ),
+    }
+    out = suggest_full_spec(
+        samples,
+        base_url=base,
+        name="通用目录链接测试",
+        spec_id="bbbbbbbb-cccc-4ddd-8eee-111111111111",
+    )
+    assert out["schemaValid"] is True
+    toc_rule = out["candidateSpec"]["detail"]["tocUrl"]
+    assert "244552" not in (toc_rule.get("selector") or "")
+
+    # Case B: XPath text fallback when URL has no standard suffix
+    samples_xp = {
+        "detail": PageSample(
+            stage="detail",
+            pageUrl=f"{base}/item/98765/",
+            html='<h1>另一本书</h1><div><a href="/view/98765/mulu">全部章节目录</a></div>',
+        ),
+    }
+    out_xp = suggest_full_spec(
+        samples_xp,
+        base_url=base,
+        name="XPath目录回退测试",
+        spec_id="bbbbbbbb-cccc-4ddd-8eee-222222222222",
+    )
+    assert out_xp["schemaValid"] is True
+    xp_toc = out_xp["candidateSpec"]["detail"]["tocUrl"]
+    assert xp_toc["ruleType"] == "xpath"
+    assert "98765" not in xp_toc["selector"]
+    assert "全部章节目录" in xp_toc["selector"]
+
+    # Case C: evaluate_spec rejects hardcoded exact-href detail.tocUrl as anti-false-green error
+    bad_spec = {
+        "schemaVersion": 1,
+        "id": "bbbbbbbb-cccc-4ddd-8eee-333333333333",
+        "kind": "novel",
+        "name": "硬编码目录测试",
+        "baseUrl": base,
+        "search": {
+            "method": "GET",
+            "charset": "utf-8",
+            "urlTemplate": f"{base}/search?q={{keyword}}",
+            "listSelector": ".book-card",
+            "title": {"selector": "a", "extract": "text", "scope": "item"},
+            "bookUrl": {"selector": "a", "extract": "attr", "attr": "href", "scope": "item"},
+        },
+        "detail": {
+            "title": {"selector": "h1", "extract": "text", "scope": "document"},
+            "tocUrl": {"selector": "a[href='/newbook/244552/']", "extract": "attr", "attr": "href", "scope": "document"},
+        },
+        "toc": {
+            "listSelector": "#toc a",
+            "title": {"extract": "text", "scope": "self"},
+            "chapterUrl": {"extract": "attr", "attr": "href", "scope": "self"},
+        },
+        "content": {"body": {"selector": "#content", "extract": "text", "scope": "document"}},
+    }
+    prose = "这是一段足够长的正常中文小说正文内容，适合手机端 Legado 直接阅读测试。" * 4
+    ev = evaluate_spec(
+        bad_spec,
+        {
+            "search": [PageSample(stage="search", pageUrl=f"{base}/search?q=%E7%88%B1", html='<div class="book-card"><a href="/book/244552/">爱</a></div>')],
+            "detail": [PageSample(stage="detail", pageUrl=f"{base}/book/244552/", html='<h1>爱</h1><a href="/newbook/244552/">打开目录</a>')],
+            "toc": [PageSample(stage="toc", pageUrl=f"{base}/newbook/244552/", html='<ul id="toc"><li><a href="/ch/1">第一章</a></li></ul>')],
+            "content": [PageSample(stage="content", pageUrl=f"{base}/ch/1", html=f'<div id="content">{prose}</div>')],
+        },
+        "爱",
+    )
+    assert ev["ok"] is False
+    assert "HARDCODED_BOOK_SPECIFIC_SELECTOR" in [w["code"] for w in ev["qualityWarnings"]]
+
+
+@pytest.mark.asyncio
+async def test_post_search_metadata_persisted_and_reused_zero_ai(tmp_path: Path) -> None:
+    import hashlib
+    from urllib.parse import urlencode
+
+    from local_engine.ai_engine import run_auto_generate_loop
+    from local_engine.db import StudioDB
+
+    db = StudioDB(tmp_path / "db" / "studio.db", tmp_path / "snapshots")
+    base = "https://post.example.test"
+    proj = db.create_project(name="POST测试", base_url=base, last_keyword="神帝")
+    meta = {
+        "method": "POST",
+        "urlTemplate": f"{base}/s.php",
+        "charset": "utf-8",
+        "formFields": [
+            {"name": "type", "value": "articlename"},
+            {"name": "s", "value": "{keyword}"},
+        ],
+    }
+    body_bytes = urlencode([("type", "articlename"), ("s", "神帝")]).encode("ascii")
+    body_sha = hashlib.sha256(body_bytes).hexdigest()
+    prose = "这是一段足够长的正常中文小说正文内容，适合手机端 Legado 直接阅读测试。" * 4
+    db.save_snapshot(
+        proj["id"],
+        stage="search",
+        page_url=f"{base}/s.php",
+        html=(
+            '<ul class="search">'
+            '<li class="fen"><span>书名</span><span>作者</span></li>'
+            '<li><span class="name"><a href="/book/10/">神帝归来</a></span><span class="zuo"><a href="/a/1">作者</a></span></li>'
+            '</ul>'
+        ),
+        request_method="POST",
+        request_body_sha256=body_sha,
+        request_meta=meta,
+    )
+    db.save_snapshot(proj["id"], stage="detail", page_url=f"{base}/book/10/", html='<h1>神帝归来</h1><div id="intro">简介</div>')
+    db.save_snapshot(proj["id"], stage="toc", page_url=f"{base}/book/10/", html='<ul class="info"><li><a href="/ch/1">第1章</a></li></ul>')
+    db.save_snapshot(proj["id"], stage="content", page_url=f"{base}/ch/1", html=f'<div id="txt">{prose}</div>')
+
+    loaded_meta = db.load_search_request_meta(proj["id"])
+    assert loaded_meta == meta
+    samples = db.load_stage_samples(proj["id"])
+    out = await run_auto_generate_loop(
+        ai_client=None,
+        stage_samples=samples,
+        base_url=base,
+        name="POST测试",
+        keyword="神帝",
+        use_ai=False,
+        search_request_meta=loaded_meta,
+    )
+    assert out["eval"]["ok"] is True
+    assert out["spec"]["search"]["method"] == "POST"
+    assert out["spec"]["search"]["urlTemplate"] == f"{base}/s.php"
+    assert out["spec"]["search"]["formFields"] == meta["formFields"]
+
+
+def test_explore_discovers_sibling_categories_and_avoids_card_link_title_blob() -> None:
+    from core.heuristics import suggest_explore_stage
+
+    base = "https://exp.example.test"
+    html = (
+        '<nav>'
+        '<a href="/c/1?page=1">玄幻</a>'
+        '<a href="/c/2?page=1">都市</a>'
+        '<a href="/c/3?page=1">仙侠</a>'
+        '<a href="/c/1?page=2">下一页</a>'
+        '<a href="/b/100">某书详情</a>'
+        '</nav>'
+        '<section class="card">'
+        '<a href="/b/100"><h3>大爱仙尊</h3><p>这是一段很长很长很长很长很长很长很长很长很长很长的小说简介文本，不应该并入书名里。</p><img src="/static/nocover.jpg"></a>'
+        '</section>'
+        '<section class="card">'
+        '<a href="/b/101"><h3>苟在武道世界成圣</h3><p>另一段非常非常长的小说简介内容，绝对不能混入标题提取结果。</p><img src="/static/nocover.jpg"></a>'
+        '</section>'
+    )
+    exp_sample = PageSample(stage="explore", pageUrl=f"{base}/c/1?page=1", html=html)
+    exp_rule, _origins = suggest_explore_stage(exp_sample, base_url=base, nav_links=None)
+    assert exp_rule is not None
+    assert len(exp_rule["categories"]) == 3
+    assert all("{page}" in c["url"] for c in exp_rule["categories"])
+    assert exp_rule["title"]["selector"] in ("a h3", "h3")
+
+
+def test_zero_based_chapter_pagination_and_extra_watermarks() -> None:
+    from core.heuristics import auto_detect_content_replace_regex
+    from local_engine.fetcher import _find_next_page_link, _find_same_chapter_next_url
+
+    p0_html = '<a href="/read/26/26188/6237607_1.html" id="link-next" rel="next">下一章</a>'
+    p1_html = '<a href="/read/26/26188/6237607_2.html" id="link-next">下一章</a>'
+    assert (
+        _find_same_chapter_next_url(p0_html, "https://www.baishuwu.org/read/26/26188/6237607.html", page_index=1)
+        == "https://www.baishuwu.org/read/26/26188/6237607_1.html"
+    )
+    assert (
+        _find_same_chapter_next_url(p1_html, "https://www.baishuwu.org/read/26/26188/6237607_1.html", page_index=2)
+        == "https://www.baishuwu.org/read/26/26188/6237607_2.html"
+    )
+    assert (
+        _find_next_page_link(p1_html, "https://www.baishuwu.org/read/26/26188/6237607_1.html", keywords=("下一页", "下一章"))
+        == "https://www.baishuwu.org/read/26/26188/6237607_2.html"
+    )
+    # Plain chapter-2 link labeled 下一章 (without suffix or rel="next") must NOT be followed as continuation.
+    ch2_html = '<a href="/read/26/26188/6237608.html">下一章</a>'
+    assert (
+        _find_next_page_link(ch2_html, "https://www.baishuwu.org/read/26/26188/6237607.html", keywords=("下一页", "下一章"))
+        is None
+    )
+
+    prose = "这是一段足够长的正常中文小说正文内容，用于验证新增水印正则不会误删正文段落。" * 4
+    wm_body = (
+        "百书屋，最快更新 春日樱桃 最新章节！\n"
+        "[笔趣阁信息]:bqg.info 超级好记！\n"
+        f"第(1/3)页\n{prose}\n"
+    )
+    wm_rules = auto_detect_content_replace_regex(wm_body)
+    assert len(wm_rules) == 3
+
+
+def test_evaluate_spec_blocks_explore_nav_pollution_and_exposes_gates_checklist() -> None:
+    from core.heuristics import book_url_skeleton, suggest_explore_stage
+
+    assert book_url_skeleton("https://xszj.org/b/367547") == "/b/<num>"
+    assert book_url_skeleton("https://xszj.org/c/2") == "/c/<num>"
+    assert book_url_skeleton("https://quanben5.com/n/jiudingji/") == "/n/<slug>"
+    assert book_url_skeleton("https://quanben5.com/n/yishixiejun/") == "/n/<slug>"
+    assert book_url_skeleton("https://www.fsshu.com/biquge/0_142/") == "/biquge/<num>_<num>"
+
+    base = "https://xszj.example.test"
+    prose = "这是一段足够长的正常中文小说正文内容，适合手机端 Legado 直接阅读测试。" * 4
+    polluted_spec = {
+        "schemaVersion": 1,
+        "id": "dddddddd-eeee-4fff-8aaa-111111111111",
+        "kind": "novel",
+        "name": "导航污染测试",
+        "baseUrl": base,
+        "search": {
+            "method": "GET",
+            "charset": "utf-8",
+            "urlTemplate": f"{base}/search?q={{keyword}}",
+            "listSelector": ".book-card",
+            "title": {"selector": "a", "extract": "text", "scope": "item"},
+            "bookUrl": {"selector": "a", "extract": "attr", "attr": "href", "scope": "item"},
+        },
+        "detail": {"title": {"selector": "h1", "extract": "text", "scope": "document"}},
+        "toc": {
+            "listSelector": "#toc a",
+            "title": {"extract": "text", "scope": "self"},
+            "chapterUrl": {"extract": "attr", "attr": "href", "scope": "self"},
+        },
+        "content": {"body": {"selector": "#content", "extract": "text", "scope": "document"}},
+        "explore": {
+            "method": "GET",
+            "charset": "utf-8",
+            "categories": [
+                {"title": "玄幻", "url": f"{base}/c/1?page={{page}}"},
+                {"title": "都市", "url": f"{base}/c/2?page={{page}}"},
+                {"title": "仙侠", "url": f"{base}/c/3?page={{page}}"},
+            ],
+            "listSelector": "ul.nav > li",
+            "title": {"selector": "a", "extract": "text", "scope": "item"},
+            "bookUrl": {"selector": "a", "extract": "attr", "attr": "href", "scope": "item"},
+        },
+    }
+    explore_html = (
+        '<ul class="nav">'
+        '<li><a href="/">首页</a></li>'
+        '<li><a href="/c/2">社会</a></li>'
+        '<li><a href="/c/3">豪门</a></li>'
+        '</ul>'
+        '<section class="card"><h2>热门推荐</h2><ul class="grid">'
+        '<li><a href="/b/100"><h3>大爱仙尊</h3><p>超长简介文本' + ("很长" * 60) + '</p></a></li>'
+        '<li><a href="/b/101"><h3>苟在武道世界成圣</h3><p>超长简介文本' + ("很长" * 60) + '</p></a></li>'
+        '</ul></section>'
+    )
+    samples = {
+        "detail": [PageSample(stage="detail", pageUrl=f"{base}/b/367547", html='<h1>测试书</h1>')],
+        "toc": [PageSample(stage="toc", pageUrl=f"{base}/b/367547", html='<ul id="toc"><li><a href="/b/367547/c/1">第一章</a></li></ul>')],
+        "content": [PageSample(stage="content", pageUrl=f"{base}/b/367547/c/1", html=f'<div id="content">{prose}</div>')],
+        "explore": [PageSample(stage="explore", pageUrl=f"{base}/c/1?page=1", html=explore_html)],
+    }
+    ev = evaluate_spec(polluted_spec, samples, "")
+    assert ev["ok"] is False
+    assert "BOOK_URL_SEMANTIC_MISMATCH" in [w["code"] for w in ev["qualityWarnings"]]
+    gate_map = {g["id"]: g["ok"] for g in ev["gates"]}
+    assert gate_map["url_consistency"] is False
+    assert len(ev["checklist"]) == 5
+
+    # Now verify suggest_explore_stage rejects the nav bar and picks ul.grid > li with clean h3 title!
+    exp_rule, _ = suggest_explore_stage(
+        samples["explore"][0],
+        base_url=base,
+        detail_page_url=f"{base}/b/367547",
+    )
+    assert exp_rule is not None
+    assert exp_rule["listSelector"] == "ul.grid > li"
+    assert exp_rule["title"]["selector"] in ("a h3", "h3")
+
+
+@pytest.mark.asyncio
+async def test_live_cross_check_api_verifies_second_book_second_category_and_page2(tmp_path: Path) -> None:
+    port = find_free_port()
+    clean_prose = "这是一段完全正常可读的中文小说正文内容，适合手机端 Legado 直接阅读测试。" * 4
+    state = {"dup_p2": False, "break_b2": False}
+
+    class CrossCheckHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+        def _send(self, code: int, body: str) -> None:
+            raw = body.encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self) -> None:
+            if self.path == "/book/2":
+                if state["break_b2"]:
+                    self._send(500, "boom")
+                else:
+                    self._send(200, '<html><body><h1>第二本书</h1><ul id="toc"><li><a href="/ch/201">第1章</a></li></ul></body></html>')
+            elif self.path == "/ch/201":
+                self._send(200, f'<html><body><div id="content">{clean_prose}</div></body></html>')
+            elif self.path == "/cat/2?page=1":
+                self._send(
+                    200,
+                    '<html><body>'
+                    '<div class="item"><a href="/book/21">分类二书A</a></div>'
+                    '<div class="item"><a href="/book/22">分类二书B</a></div>'
+                    '</body></html>',
+                )
+            elif self.path == "/cat/1?page=2":
+                if state["dup_p2"]:
+                    self._send(
+                        200,
+                        '<html><body>'
+                        '<div class="item"><a href="/book/1">书一</a></div>'
+                        '<div class="item"><a href="/book/2">第二本书</a></div>'
+                        '</body></html>',
+                    )
+                else:
+                    self._send(
+                        200,
+                        '<html><body>'
+                        '<div class="item"><a href="/book/3">翻页新书A</a></div>'
+                        '<div class="item"><a href="/book/4">翻页新书B</a></div>'
+                        '</body></html>',
+                    )
+            else:
+                self._send(404, "not found")
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", port), CrossCheckHandler)
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+    try:
+        wait_for_port("127.0.0.1", port)
+        base = f"http://127.0.0.1:{port}"
+        spec = {
+            "schemaVersion": 1,
+            "id": "eeeeeeee-ffff-4aaa-8bbb-111111111111",
+            "kind": "novel",
+            "name": "在线抽检测试源",
+            "baseUrl": base,
+            "search": {
+                "method": "GET",
+                "charset": "utf-8",
+                "urlTemplate": f"{base}/search?q={{keyword}}",
+                "listSelector": ".item",
+                "title": {"selector": "a", "extract": "text", "scope": "item"},
+                "bookUrl": {"selector": "a", "extract": "attr", "attr": "href", "scope": "item"},
+            },
+            "detail": {"title": {"selector": "h1", "extract": "text", "scope": "document"}},
+            "toc": {
+                "listSelector": "#toc a",
+                "title": {"extract": "text", "scope": "self"},
+                "chapterUrl": {"extract": "attr", "attr": "href", "scope": "self"},
+            },
+            "content": {"body": {"selector": "#content", "extract": "text", "scope": "document"}},
+            "explore": {
+                "method": "GET",
+                "charset": "utf-8",
+                "categories": [
+                    {"title": "分类一", "url": f"{base}/cat/1?page={{page}}"},
+                    {"title": "分类二", "url": f"{base}/cat/2?page={{page}}"},
+                ],
+                "listSelector": ".item",
+                "title": {"selector": "a", "extract": "text", "scope": "item"},
+                "bookUrl": {"selector": "a", "extract": "attr", "attr": "href", "scope": "item"},
+            },
+        }
+        app = create_app(EngineConfig(host="127.0.0.1", port=18891, data_dir=tmp_path / "cc-data"))
+        db = app.state.db
+        proj = db.create_project(name="在线抽检测试源", base_url=base, spec=spec, last_keyword="书")
+        db.save_snapshot(proj["id"], stage="detail", page_url=f"{base}/book/1", html='<h1>书一</h1><ul id="toc"><li><a href="/ch/101">第1章</a></li></ul>')
+        db.save_snapshot(proj["id"], stage="toc", page_url=f"{base}/book/1", html='<ul id="toc"><li><a href="/ch/101">第1章</a></li></ul>')
+        db.save_snapshot(proj["id"], stage="content", page_url=f"{base}/ch/101", html=f'<div id="content">{clean_prose}</div>')
+        db.save_snapshot(
+            proj["id"],
+            stage="explore",
+            page_url=f"{base}/cat/1?page=1",
+            html='<div class="item"><a href="/book/1">书一</a></div><div class="item"><a href="/book/2">第二本书</a></div>',
+        )
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:18891") as client:
+            # Happy path
+            r_ok = await client.post(f"/api/projects/{proj['id']}/cross-check", json={})
+            assert r_ok.status_code == 200, r_ok.text
+            d_ok = r_ok.json()
+            assert d_ok["ok"] is True
+            assert d_ok["passedCount"] == 3
+            assert d_ok["failedCount"] == 0
+            step_map = {s["id"]: s for s in d_ok["steps"]}
+            assert step_map["second_book"]["bookTitle"] == "第二本书"
+            assert step_map["second_category"]["matchCount"] == 2
+            assert step_map["explore_page2"]["newBookCount"] == 2
+
+            # Failure detection: duplicate page 2 + broken book #2
+            state["dup_p2"] = True
+            state["break_b2"] = True
+            r_fail = await client.post(f"/api/projects/{proj['id']}/cross-check", json={})
+            assert r_fail.status_code == 200
+            d_fail = r_fail.json()
+            assert d_fail["ok"] is False
+            assert d_fail["failedCount"] == 2
+            fail_map = {s["id"]: s for s in d_fail["steps"]}
+            assert fail_map["second_book"]["status"] == "fail"
+            assert fail_map["explore_page2"]["status"] == "fail"
+            assert fail_map["second_category"]["status"] == "pass"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        t.join(timeout=5.0)
+
+
+def test_infer_explore_page_template_supports_slash_and_html_patterns() -> None:
+    from bs4 import BeautifulSoup
+    from core.heuristics import _apply_explore_page_template, _infer_explore_page_template
+
+    # 1. /sort/1_1/ -> /sort/1_{page}/ (biquge365 style)
+    s1 = BeautifulSoup('<a href="/sort/1_2/">下页</a>', "lxml")
+    m1 = _infer_explore_page_template("https://www.biquge365.net/sort/1_1/", s1)
+    assert m1 == "replace:_1/"
+    assert _apply_explore_page_template("https://www.biquge365.net/sort/2_1/", m1) == "https://www.biquge365.net/sort/2_{page}/"
+
+    # 2. /list/1/1.html -> /list/1/{page}.html (baishuwu style)
+    s2 = BeautifulSoup('<a href="/list/1/2.html">下一页</a>', "lxml")
+    m2 = _infer_explore_page_template("https://www.baishuwu.org/list/1/1.html", s2)
+    assert m2 == "replace:/1.html"
+    assert _apply_explore_page_template("https://www.baishuwu.org/list/3/1.html", m2) == "https://www.baishuwu.org/list/3/{page}.html"
+
+    # 3. /xuanhuan/ + /xuanhuan/2.html -> /xuanhuan/{page}.html (suduguu style)
+    s3 = BeautifulSoup('<a href="/xuanhuan/2.html">下一页</a>', "lxml")
+    m3 = _infer_explore_page_template("https://www.suduguu.com/xuanhuan/", s3)
+    assert m3 == "append:page.html"
+    assert _apply_explore_page_template("https://www.suduguu.com/xianxia/", m3) == "https://www.suduguu.com/xianxia/{page}.html"
+
+
+def test_self_wrapping_anchor_card_and_bold_title_extraction() -> None:
+    from core.heuristics import suggest_explore_stage
+
+    base = "https://card.example.test"
+    # Case A: <a class="book-card" href="/book/1"> wrapping .book-title, .book-author, and long desc
+    html_a = (
+        '<a class="book-card" href="/book/1">'
+        '<div class="book-title">诸天领主</div>'
+        '<div class="book-author">作者甲</div>'
+        '<p class="desc">' + ("这是一段很长很长的简介文字不应该被当成书名。" * 5) + '</p>'
+        '</a>'
+        '<a class="book-card" href="/book/2">'
+        '<div class="book-title">都市神医</div>'
+        '<div class="book-author">作者乙</div>'
+        '<p class="desc">' + ("另一段很长很长的简介文字不应该被当成书名。" * 5) + '</p>'
+        '</a>'
+    )
+    exp_a, _ = suggest_explore_stage(
+        PageSample(stage="explore", pageUrl=f"{base}/rank/1", html=html_a),
+        base_url=base,
+        detail_page_url=f"{base}/book/99",
+    )
+    assert exp_a is not None
+    assert exp_a["title"]["selector"] == ".book-title"
+    assert exp_a["title"]["scope"] == "item"
+    assert exp_a["bookUrl"]["scope"] == "self"
+    assert exp_a["author"]["selector"] == ".book-author"
+
+    # Case B: legacy <b> title inside <li><a href="..."><b>书名</b>...</a></li>
+    html_b = (
+        '<ul class="list">'
+        '<li><a href="/book/10"><b>傲世丹神</b><span>' + ("简介文本" * 20) + '</span></a></li>'
+        '<li><a href="/book/11"><b>凡人修仙传</b><span>' + ("简介文本" * 20) + '</span></a></li>'
+        '</ul>'
+    )
+    exp_b, _ = suggest_explore_stage(
+        PageSample(stage="explore", pageUrl=f"{base}/list/1", html=html_b),
+        base_url=base,
+        detail_page_url=f"{base}/book/99",
+    )
+    assert exp_b is not None
+    assert exp_b["title"]["selector"] == "b"
+
+
+@pytest.mark.asyncio
+async def test_preflight_requires_search_or_prose_for_recommended_and_skips_bookclass_vip(tmp_path: Path) -> None:
+    from local_engine.fetcher import _pick_book_link_from_homepage
+    from local_engine.preflight import preflight_site
+
+    assert (
+        _pick_book_link_from_homepage(
+            "https://washai.example/",
+            '<a href="/book/bookclass.html">分类</a><a href="/vip">VIP</a><a href="/book/12345.html">真书</a>',
+        )
+        == "https://washai.example/book/12345.html"
+    )
+
+    port = find_free_port()
+
+    class ApiOnlyHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+        def do_GET(self) -> None:
+            body = (
+                "<html><head><title>纯API站</title></head><body><nav>"
+                '<a href="/rank/1">排行榜</a><a href="/sort/1">玄幻</a><a href="/sort/2">都市</a>'
+                "</nav><div>前端动态渲染空壳</div></body></html>"
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", port), ApiOnlyHandler)
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+    try:
+        wait_for_port("127.0.0.1", port)
+        pf = await preflight_site(f"http://127.0.0.1:{port}/", deep_sample=True, profiles_root=tmp_path)
+        assert pf["searchMode"] == "none"
+        assert pf["exploreCount"] >= 2
+        assert pf["proseChars"] is None
+        assert pf["verdict"] == "caution"
+        assert "NO_STATIC_PROSE_AND_NO_SEARCH" in [i["code"] for i in pf["issues"]]
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        t.join(timeout=5.0)
+
+
+def test_legado_import_screens_crypto_comic_login_and_aggregator_sources() -> None:
+    from core.legado_import import import_legado_book_source, screen_legado_source
+
+    # 1. Comic source -> discourage
+    v, adv = screen_legado_source({"bookSourceName": "漫画", "bookSourceUrl": "https://comic.test", "bookSourceType": 2})
+    assert v == "discourage" and "NON_NOVEL_SOURCE_TYPE" in [a["code"] for a in adv]
+
+    # 2. Paid aggregator invalid URL -> discourage
+    v, adv = screen_legado_source({"bookSourceName": "大灰狼聚合", "bookSourceUrl": "大灰狼融合VIP5.0"})
+    assert v == "discourage" and "AGGREGATOR_OR_INVALID_URL" in [a["code"] for a in adv]
+
+    # 3. Login/VIP -> discourage
+    v, adv = screen_legado_source({"bookSourceName": "VIP站", "bookSourceUrl": "https://vip.test", "loginUrl": "https://vip.test/login"})
+    assert v == "discourage" and "LOGIN_OR_VIP_REQUIRED" in [a["code"] for a in adv]
+
+    # 4. PKCS8 crypto JS -> discourage (via full import_legado_book_source)
+    res_crypto = import_legado_book_source({
+        "bookSourceName": "书海阁",
+        "bookSourceUrl": "https://book.washai.net",
+        "ruleContent": {"content": "<js>var K={'privPkcs8':'MIGH...'};</js>"},
+    })
+    assert res_crypto.screenVerdict == "discourage"
+    assert "CRYPTO_JS_REQUIRED" in [a["code"] for a in res_crypto.advisories]
+
+    # 5. Private API + JS -> discourage
+    v, adv = screen_legado_source({
+        "bookSourceName": "七猫",
+        "bookSourceUrl": "https://www.qimao.com",
+        "searchUrl": "https://api-www.qimao.com/api/search/result?keyword={{key}}",
+        "ruleContent": {"content": "@js:JSON.parse(result)"},
+    })
+    assert v == "discourage" and "PRIVATE_API_JS_SOURCE" in [a["code"] for a in adv]
+
+    # 6. Plain JS (no crypto/API/login) -> caution
+    v, adv = screen_legado_source({
+        "bookSourceName": "普通JS源",
+        "bookSourceUrl": "https://plain.test",
+        "ruleContent": {"content": "@js:result"},
+    })
+    assert v == "caution" and "CONTAINS_JS_SCRIPTS" in [a["code"] for a in adv]
+
+    # 7. Clean static HTML source -> ok
+    v, adv = screen_legado_source({
+        "bookSourceName": "干净静态源",
+        "bookSourceUrl": "https://clean.test",
+        "ruleContent": {"content": "#content@text"},
+    })
+    assert v == "ok" and adv == []
+
+
+
 
 

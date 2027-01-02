@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 from typing import Any
@@ -11,12 +12,12 @@ import httpx
 
 from adapters.legado3 import Legado3Adapter
 from core import runner
-from core.heuristics import suggest_full_spec
+from core.heuristics import book_url_skeleton, suggest_full_spec
 from core.runner import ChainMode, ChainTestResult, PageSample
 from core.source_spec import SourceSpec, validate_source
 
 from .dom_distiller import distill_html_for_ai
-from .fetcher import extract_explore_nav_links
+from .fetcher import _infer_search_form, extract_explore_nav_links
 
 _CODE_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.DOTALL | re.IGNORECASE)
 
@@ -271,6 +272,10 @@ def evaluate_spec(
             "chainOk": False,
             "chainResult": None,
             "stageSummaries": {},
+            "gates": [
+                {"id": "schema", "label": "Schema 校验", "ok": False, "detail": f"{len(schema_errors)} 个结构错误"},
+            ],
+            "checklist": [],
         }
 
     spec = val.spec
@@ -421,10 +426,116 @@ def evaluate_spec(
             }
         )
 
-    chain_ok = bool(chain_res.ok) if chain_res is not None else (passed_stages == len(primary_map) and len(primary_map) > 0)
-    overall_ok = val.valid and chk.ok and chain_ok and explore_ok and (not content_obfuscated)
+    has_hardcoded_toc = False
+    if (
+        spec.detail.tocUrl is not None
+        and spec.detail.tocUrl.effective_rule_type() == "css_v1"
+        and spec.detail.tocUrl.selector
+        and re.search(r"\[href=['\"][^'\"]+['\"]\]", spec.detail.tocUrl.selector)
+    ):
+        has_hardcoded_toc = True
+        quality_warnings.append(
+            {
+                "code": "HARDCODED_BOOK_SPECIFIC_SELECTOR",
+                "severity": "error",
+                "fieldPath": "detail.tocUrl",
+                "message": (
+                    f"detail.tocUrl 选择器 '{spec.detail.tocUrl.selector}' 硬编码了单本书的精确 href，"
+                    "换一本书必然失效；请改用通用类名/路径后缀/XPath 文本规则。"
+                ),
+            }
+        )
 
-    # Numeric score to pick the best round (reward verified explore rules, penalize anti-false-green findings)
+    title_too_long_warnings: list[dict[str, Any]] = []
+    for st_check in ("search", "explore"):
+        st_info = stage_summaries.get(st_check)
+        st_sample = ((st_info or {}).get("preview") or {}).get("sample") or []
+        if st_sample and isinstance(st_sample[0], dict):
+            first_t = str(st_sample[0].get("title") or "")
+            if len(first_t) > 60:
+                w = {
+                    "code": "TITLE_TOO_LONG_NOISE",
+                    "severity": "warning",
+                    "fieldPath": f"{st_check}.title",
+                    "message": f"{st_check} 提取的首条书名长度达 {len(first_t)} 字，疑似整卡文本被并入标题。",
+                }
+                quality_warnings.append(w)
+                title_too_long_warnings.append(w)
+
+    # Cross-stage URL semantic consistency hard gate:
+    # search/explore bookUrl must not be homepage/category nav links and must align with detail URL skeleton.
+    base_root_norm = spec.baseUrl.split("#")[0].rstrip("/")
+    explore_cat_norms: set[str] = set()
+    if spec.explore is not None:
+        for cat in spec.explore.categories:
+            explore_cat_norms.add(cat.url.replace("{page}", "1").split("#")[0].rstrip("/"))
+    nav_titles = frozenset({"首页", "主页", "网站首页", "排行榜", "完本", "分类"})
+    detail_skel = book_url_skeleton(primary_map["detail"].pageUrl) if "detail" in primary_map else None
+
+    url_consistency_ok = True
+    url_consistency_detail = "已通过"
+    for st_check in ("search", "explore"):
+        rows: list[Any] = []
+        if st_check == "search":
+            if chain_res is not None and "search" in chain_res.stages and isinstance(chain_res.stages["search"].extracted, list):
+                rows = chain_res.stages["search"].extracted[:10]
+            else:
+                rows = ((stage_summaries.get("search") or {}).get("preview") or {}).get("sample") or []
+        elif explore_res is not None and isinstance(explore_res.extracted, list):
+            rows = explore_res.extracted[:10]
+        if not rows:
+            continue
+        home_or_cat_hits = 0
+        skel_matches = 0
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            r_url = str(row.get("bookUrl") or "").split("#")[0].rstrip("/")
+            r_title = str(row.get("title") or "").strip()
+            if (not r_url) or r_url == base_root_norm or r_url in explore_cat_norms or r_title in nav_titles:
+                home_or_cat_hits += 1
+            if detail_skel and detail_skel != "/" and r_url and book_url_skeleton(r_url) == detail_skel:
+                skel_matches += 1
+        if (home_or_cat_hits / len(rows)) >= 0.4:
+            url_consistency_ok = False
+            url_consistency_detail = f"{st_check} 有 {home_or_cat_hits}/{len(rows)} 条结果指向首页/分类页而非书籍"
+            quality_warnings.append(
+                {
+                    "code": "BOOK_URL_SEMANTIC_MISMATCH",
+                    "severity": "error",
+                    "fieldPath": f"{st_check}.bookUrl",
+                    "message": f"{st_check} 提取的 {home_or_cat_hits}/{len(rows)} 条链接指向首页、分类导航或非书目页，存在伪高分污染。",
+                }
+            )
+            break
+        if detail_skel and detail_skel != "/" and len(rows) >= 2 and skel_matches == 0:
+            url_consistency_ok = False
+            url_consistency_detail = f"{st_check} 提取链接均不匹配 detail 路径骨架 {detail_skel}"
+            quality_warnings.append(
+                {
+                    "code": "BOOK_URL_SEMANTIC_MISMATCH",
+                    "severity": "error",
+                    "fieldPath": f"{st_check}.bookUrl",
+                    "message": (
+                        f"{st_check} 提取的 {len(rows)} 条 bookUrl 与 detail 样本路径骨架 '{detail_skel}' "
+                        "完全不一致，疑似误选中导航栏或章节链接。"
+                    ),
+                }
+            )
+            break
+
+    chain_ok = bool(chain_res.ok) if chain_res is not None else (passed_stages == len(primary_map) and len(primary_map) > 0)
+    overall_ok = (
+        val.valid
+        and chk.ok
+        and chain_ok
+        and explore_ok
+        and (not content_obfuscated)
+        and (not has_hardcoded_toc)
+        and url_consistency_ok
+    )
+
+    # Numeric score kept for backward compatibility & AI round ranking
     score = max(
         0,
         (100 if val.valid else 0)
@@ -435,8 +546,91 @@ def evaluate_spec(
         - len(schema_errors) * 10
         - len(adapter_errors) * 10
         - (120 if content_obfuscated else 0)
+        - (100 if has_hardcoded_toc else 0)
+        - (100 if not url_consistency_ok else 0)
         - (20 if missing_entry else 0),
     )
+
+    gates: list[dict[str, Any]] = [
+        {"id": "schema", "label": "Schema 校验", "ok": val.valid, "detail": "合法" if val.valid else f"{len(schema_errors)} 个错误"},
+        {"id": "adapter", "label": "Legado 3 兼容", "ok": chk.ok, "detail": "兼容" if chk.ok else f"{len(adapter_errors)} 个错误"},
+        {"id": "chain", "label": "链路联测", "ok": chain_ok, "detail": f"{passed_stages}/{len(primary_map)} 阶段通过"},
+    ]
+    if spec.explore is not None and explore_list:
+        gates.append(
+            {
+                "id": "explore",
+                "label": "发现列表校验",
+                "ok": explore_ok,
+                "detail": f"命中 {explore_res.matchCount if explore_res else 0} 条" if explore_ok else "发现列表提取失败",
+            }
+        )
+    gates.extend(
+        [
+            {
+                "id": "anti_obfuscation",
+                "label": "正文可读无字体混淆",
+                "ok": not content_obfuscated,
+                "detail": "正常可读" if not content_obfuscated else "检测到 CJK 扩展区/私用区混淆",
+            },
+            {
+                "id": "no_hardcoded_selector",
+                "label": "目录链接无单书硬编码",
+                "ok": not has_hardcoded_toc,
+                "detail": "通用选择器" if not has_hardcoded_toc else "硬编码单书 href",
+            },
+            {
+                "id": "url_consistency",
+                "label": "书籍链接语义一致",
+                "ok": url_consistency_ok,
+                "detail": url_consistency_detail,
+            },
+        ]
+    )
+
+    # Soft quality checklist (informational, never mixed into pass/fail gate status)
+    if "search" in primary_map and (stage_summaries.get("search") or {}).get("ok"):
+        search_item = {"id": "search_entry", "label": "搜索入口", "status": "pass", "detail": "已通过真实搜索样本验证"}
+    elif missing_entry:
+        search_item = {"id": "search_entry", "label": "搜索入口", "status": "warn", "detail": "缺搜索样本且无发现源"}
+    else:
+        search_item = {"id": "search_entry", "label": "搜索入口", "status": "info", "detail": "仅发现源模式（未提供搜索样本）"}
+
+    cat_count = len(spec.explore.categories) if spec.explore is not None else 0
+    if cat_count >= 3:
+        exp_item = {"id": "explore_categories", "label": "发现分类数", "status": "pass", "detail": f"{cat_count} 个分类"}
+    elif cat_count >= 1:
+        exp_item = {"id": "explore_categories", "label": "发现分类数", "status": "warn", "detail": f"仅 {cat_count} 个分类"}
+    else:
+        exp_item = {"id": "explore_categories", "label": "发现分类数", "status": "info", "detail": "未配置发现源"}
+
+    if title_too_long_warnings:
+        title_item = {"id": "title_cleanliness", "label": "标题干净度", "status": "warn", "detail": title_too_long_warnings[0]["message"]}
+    else:
+        title_item = {"id": "title_cleanliness", "label": "标题干净度", "status": "pass", "detail": "标题长度正常"}
+
+    has_cover_rule = (spec.detail.coverUrl is not None) or (spec.explore is not None and spec.explore.coverUrl is not None)
+    cover_val = ""
+    if chain_res is not None and "detail" in chain_res.stages and isinstance(chain_res.stages["detail"].extracted, dict):
+        cover_val = str(chain_res.stages["detail"].extracted.get("coverUrl") or "")
+    if not cover_val and explore_res is not None and isinstance(explore_res.extracted, list) and explore_res.extracted:
+        cover_val = str((explore_res.extracted[0] or {}).get("coverUrl") or "")
+    if has_cover_rule and cover_val and not any(tok in cover_val.lower() for tok in ("nocover", "nopic", "book_default")):
+        cover_item = {"id": "cover_quality", "label": "封面质量", "status": "pass", "detail": "已提取真实封面"}
+    elif has_cover_rule and cover_val:
+        cover_item = {"id": "cover_quality", "label": "封面质量", "status": "warn", "detail": "疑似默认占位封面"}
+    else:
+        cover_item = {"id": "cover_quality", "label": "封面质量", "status": "info", "detail": "未配置或未提取到封面"}
+
+    wm_count = len(spec.content.replaceRegex or [])
+    wm_item = {
+        "id": "content_watermarks",
+        "label": "正文水印清理",
+        "status": "pass" if wm_count > 0 else "info",
+        "detail": f"已配置 {wm_count} 条去水印规则" if wm_count > 0 else "未检测到常见水印（0 条规则）",
+    }
+
+    checklist: list[dict[str, Any]] = [search_item, exp_item, title_item, cover_item, wm_item]
 
     return {
         "ok": overall_ok,
@@ -447,11 +641,179 @@ def evaluate_spec(
         "adapterErrors": adapter_errors,
         "adapterWarnings": adapter_warnings,
         "qualityWarnings": quality_warnings,
+        "gates": gates,
+        "checklist": checklist,
         "chainOk": chain_ok,
         "chainResult": chain_res.model_dump(mode="json") if chain_res is not None else None,
         "exploreResult": explore_res.model_dump(mode="json") if explore_res is not None else None,
         "stageSummaries": stage_summaries,
     }
+
+
+_ALLOWED_TOP_KEYS = frozenset(
+    {
+        "schemaVersion",
+        "id",
+        "kind",
+        "name",
+        "group",
+        "bookUrlPattern",
+        "allowedCoverOrigins",
+        "headers",
+        "baseUrl",
+        "responseCharset",
+        "loginUrl",
+        "search",
+        "detail",
+        "toc",
+        "content",
+        "explore",
+    }
+)
+_ALLOWED_STAGE_KEYS: dict[str, frozenset[str]] = {
+    "search": frozenset(
+        {
+            "method",
+            "charset",
+            "responseCharset",
+            "allowedOrigin",
+            "urlTemplate",
+            "checkKeyword",
+            "formFields",
+            "listRuleType",
+            "listSelector",
+            "title",
+            "bookUrl",
+            "author",
+        }
+    ),
+    "detail": frozenset({"title", "author", "description", "coverUrl", "tocUrl"}),
+    "toc": frozenset({"listRuleType", "listSelector", "title", "chapterUrl", "nextPageUrl", "reverse"}),
+    "content": frozenset({"body", "title", "pagination", "replaceRegex"}),
+    "explore": frozenset(
+        {
+            "method",
+            "charset",
+            "categories",
+            "listRuleType",
+            "listSelector",
+            "title",
+            "bookUrl",
+            "author",
+            "coverUrl",
+            "description",
+        }
+    ),
+}
+_STAGE_FIELD_RULES: dict[str, tuple[str, ...]] = {
+    "search": ("title", "bookUrl", "author"),
+    "detail": ("title", "author", "description", "coverUrl", "tocUrl"),
+    "toc": ("title", "chapterUrl", "nextPageUrl"),
+    "content": ("body", "title"),
+    "explore": ("title", "bookUrl", "author", "coverUrl", "description"),
+}
+_ALLOWED_FIELD_RULE_KEYS = frozenset(
+    {"ruleType", "selector", "extract", "attr", "scope", "regex", "replaceRules"}
+)
+
+
+def _sanitize_replace_list(items: Any) -> list[dict[str, str]] | None:
+    if not isinstance(items, list):
+        return None
+    cleaned: list[dict[str, str]] = []
+    for it in items:
+        if not isinstance(it, dict) or not isinstance(it.get("pattern"), str) or not it["pattern"]:
+            continue
+        entry: dict[str, str] = {
+            "pattern": it["pattern"],
+            "replacement": str(it.get("replacement") if it.get("replacement") is not None else ""),
+        }
+        if isinstance(it.get("flags"), str) and it["flags"]:
+            entry["flags"] = it["flags"]
+        cleaned.append(entry)
+    return cleaned or None
+
+
+def _sanitize_field_rule(rule: Any) -> Any:
+    if not isinstance(rule, dict):
+        return rule
+    out = {k: v for k, v in rule.items() if k in _ALLOWED_FIELD_RULE_KEYS}
+    if isinstance(out.get("extract"), str) and out["extract"].lower() == "html":
+        out["extract"] = "text"
+    if out.get("ruleType") == "jsonpath":
+        out["extract"] = "text"
+        out.pop("attr", None)
+    elif out.get("extract") == "text":
+        out.pop("attr", None)
+    if out.get("scope") == "self":
+        out.pop("selector", None)
+
+    replace_list = _sanitize_replace_list(out.get("replaceRules"))
+    if replace_list is not None:
+        out["replaceRules"] = replace_list
+    else:
+        out.pop("replaceRules", None)
+
+    reg = out.get("regex")
+    if isinstance(reg, str):
+        if reg:
+            out["regex"] = {"pattern": reg, "group": 0}
+        else:
+            out.pop("regex", None)
+    elif isinstance(reg, dict):
+        if "replacement" in reg:
+            pat = reg.get("pattern")
+            if isinstance(pat, str) and pat:
+                rr: dict[str, str] = {
+                    "pattern": pat,
+                    "replacement": str(reg.get("replacement") if reg.get("replacement") is not None else ""),
+                }
+                if isinstance(reg.get("flags"), str) and reg["flags"]:
+                    rr["flags"] = reg["flags"]
+                existing_rr = list(out.get("replaceRules") or [])
+                existing_rr.append(rr)
+                out["replaceRules"] = existing_rr
+            out.pop("regex", None)
+        else:
+            pat = reg.get("pattern")
+            if isinstance(pat, str) and pat:
+                new_reg: dict[str, Any] = {
+                    "pattern": pat,
+                    "group": int(reg.get("group")) if isinstance(reg.get("group"), int) else 0,
+                }
+                if isinstance(reg.get("flags"), str) and reg["flags"]:
+                    new_reg["flags"] = reg["flags"]
+                out["regex"] = new_reg
+            else:
+                out.pop("regex", None)
+    elif reg is not None:
+        out.pop("regex", None)
+    return out
+
+
+def sanitize_ai_spec_candidate(candidate: dict[str, Any]) -> dict[str, Any]:
+    """Repair common weak-LLM schema mistakes without weakening safety or structural validation."""
+    if not isinstance(candidate, dict):
+        return candidate
+    out = {k: copy.deepcopy(v) for k, v in candidate.items() if k in _ALLOWED_TOP_KEYS}
+    for stage_name, allowed_keys in _ALLOWED_STAGE_KEYS.items():
+        st = out.get(stage_name)
+        if not isinstance(st, dict):
+            continue
+        cleaned_st = {k: v for k, v in st.items() if k in allowed_keys}
+        for fk in _STAGE_FIELD_RULES.get(stage_name, ()):
+            if fk in cleaned_st:
+                cleaned_st[fk] = _sanitize_field_rule(cleaned_st[fk])
+        if stage_name == "content":
+            if isinstance(cleaned_st.get("pagination"), dict) and "nextPageUrl" in cleaned_st["pagination"]:
+                cleaned_st["pagination"]["nextPageUrl"] = _sanitize_field_rule(cleaned_st["pagination"]["nextPageUrl"])
+            rr = _sanitize_replace_list(cleaned_st.get("replaceRegex"))
+            if rr is not None:
+                cleaned_st["replaceRegex"] = rr
+            else:
+                cleaned_st.pop("replaceRegex", None)
+        out[stage_name] = cleaned_st
+    return out
 
 
 def _heuristic_seed(
@@ -461,23 +823,85 @@ def _heuristic_seed(
     name: str,
     spec_id: str,
     keyword: str,
+    search_request_meta: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     primary = {st: items[0] for st, items in stage_samples.items() if items and st in ("search", "detail", "toc", "content")}
     if not primary:
         return None
     content_cont = (stage_samples.get("content") or [])[1:]
+    explore_list = stage_samples.get("explore") or []
+    explore_sample = explore_list[0] if explore_list else None
+    explore_nav_links = (
+        extract_explore_nav_links(explore_list[1].pageUrl, explore_list[1].html, max_links=25)
+        if len(explore_list) > 1 and explore_list[1].sampleFormat == "html"
+        else None
+    )
+
+    effective_search_meta: dict[str, Any] | None = (
+        copy.deepcopy(search_request_meta) if isinstance(search_request_meta, dict) else None
+    )
+    if effective_search_meta is None:
+        search_samp = primary.get("search")
+        if search_samp is not None and (search_samp.requestMethod or "").upper() == "POST":
+            probe_pages: list[PageSample] = [search_samp]
+            if explore_list:
+                probe_pages.append(explore_list[-1])
+            for p_cand in probe_pages:
+                if p_cand.sampleFormat != "html":
+                    continue
+                form_info = _infer_search_form(p_cand.pageUrl, p_cand.html)
+                if form_info is not None:
+                    f_method, f_action, kw_param, static_fields = form_info
+                    if f_method == "POST":
+                        effective_search_meta = {
+                            "method": "POST",
+                            "urlTemplate": f_action,
+                            "charset": "utf-8",
+                            "formFields": [
+                                *[{"name": f["name"], "value": f["value"]} for f in static_fields],
+                                {"name": kw_param, "value": "{keyword}"},
+                            ],
+                        }
+                        break
+
+    base_spec_arg = {"search": effective_search_meta} if effective_search_meta else None
     try:
         out = suggest_full_spec(
             primary,
             base_url=base_url,
             name=name,
             spec_id=spec_id,
+            base_spec=base_spec_arg,
             content_continuation_samples=content_cont or None,
+            explore_sample=explore_sample,
+            explore_nav_links=explore_nav_links,
         )
         cand = out.get("candidateSpec")
         return cand if isinstance(cand, dict) else None
     except Exception:
         return None
+
+
+def _build_stage_subset_context(stage_samples: dict[str, list[PageSample]], stages: list[str]) -> str:
+    subset = {st: stage_samples[st] for st in stages if st in stage_samples}
+    return build_distilled_context(subset)
+
+
+def _merge_ai_reply(
+    reply: dict[str, Any],
+    base_spec: dict[str, Any] | None,
+    spec_id: str,
+    base_url: str,
+    name: str,
+) -> dict[str, Any]:
+    if isinstance(reply.get("patch"), dict) and isinstance(base_spec, dict):
+        merged = copy.deepcopy(base_spec)
+        for k, v in reply["patch"].items():
+            if k in _ALLOWED_TOP_KEYS:
+                merged[k] = copy.deepcopy(v)
+        return sanitize_ai_spec_candidate(_ensure_spec_id(merged, spec_id, base_url, name))
+    cand_raw = reply.get("spec") if isinstance(reply.get("spec"), dict) else reply
+    return sanitize_ai_spec_candidate(_ensure_spec_id(cand_raw, spec_id, base_url, name))
 
 
 def _ensure_spec_id(candidate: dict[str, Any], spec_id: str, base_url: str, name: str) -> dict[str, Any]:
@@ -501,6 +925,8 @@ async def run_auto_generate_loop(
     instruction: str = "",
     use_ai: bool = True,
     max_rounds: int = 3,
+    skip_ai_if_heuristic_ok: bool = False,
+    search_request_meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Generate a SourceSpec via heuristics + optional multi-round AI generate/verify/self-repair."""
     spec_id = str((existing_spec or {}).get("id") or uuid4())
@@ -510,6 +936,7 @@ async def run_auto_generate_loop(
         name=name,
         spec_id=spec_id,
         keyword=keyword,
+        search_request_meta=search_request_meta,
     )
     rounds: list[dict[str, Any]] = []
     best_spec: dict[str, Any] | None = None
@@ -534,6 +961,24 @@ async def run_auto_generate_loop(
         )
         best_spec, best_eval = seed, seed_eval
 
+    has_explore_sample = bool(stage_samples.get("explore"))
+    has_body_fallback = (((best_spec or {}).get("content") or {}).get("body") or {}).get("selector") == "body"
+    if (
+        skip_ai_if_heuristic_ok
+        and best_eval is not None
+        and best_eval["ok"]
+        and not best_eval.get("qualityWarnings")
+        and not has_body_fallback
+        and (not has_explore_sample or (best_spec or {}).get("explore") is not None)
+    ):
+        return {
+            "spec": best_spec,
+            "eval": best_eval,
+            "rounds": rounds,
+            "usedAi": False,
+            "skippedAiReason": "heuristic_ok",
+        }
+
     if not use_ai or ai_client is None or not ai_client.configured:
         return {
             "spec": best_spec,
@@ -542,21 +987,46 @@ async def run_auto_generate_loop(
             "usedAi": False,
         }
 
-    dom_context = build_distilled_context(stage_samples)
+    failing_stages: list[str] = []
+    if best_eval is not None and not best_eval["schemaErrors"] and not best_eval["adapterErrors"]:
+        failing_stages = [
+            st for st, info in best_eval["stageSummaries"].items() if not info.get("ok")
+        ]
+        if has_body_fallback and "content" not in failing_stages:
+            failing_stages.append("content")
+        if has_explore_sample and (best_spec or {}).get("explore") is None and "explore" not in failing_stages:
+            failing_stages.append("explore")
+
+    patch_mode = 1 <= len(failing_stages) <= 2 and best_spec is not None and not instruction.strip()
+    if patch_mode:
+        dom_context = _build_stage_subset_context(stage_samples, failing_stages)
+        prompt_text = (
+            f"Site name: {name}\n"
+            f"Base URL: {base_url}\n"
+            f"Spec ID (keep exact): {spec_id}\n"
+            f"Search keyword: {keyword or '(none)'}\n"
+            f"Passing stages are already verified — ONLY fix failing stage(s): {', '.join(failing_stages)}.\n"
+            f'Return EITHER {{"patch": {{"<failing_stage>": {{...}}}}, "summary": "..."}} (preferred) '
+            f'OR a full {{"spec": {{...}}, "summary": "..."}}.\n\n'
+            f"Current passing/draft spec:\n{json.dumps(best_spec, ensure_ascii=False)}\n\n"
+            f"Failing stage diagnostics:\n{json.dumps({st: best_eval['stageSummaries'].get(st) for st in failing_stages}, ensure_ascii=False)}\n\n"
+            f"Distilled failing stage sample(s):\n{dom_context}"
+        )
+    else:
+        dom_context = build_distilled_context(stage_samples)
+        prompt_text = (
+            f"Site name: {name}\n"
+            f"Base URL: {base_url}\n"
+            f"Spec ID (keep exact): {spec_id}\n"
+            f"Search keyword: {keyword or '(none)'}\n"
+            f"User instruction: {instruction or 'Generate accurate declarative SourceSpec v1 rules for all provided stages.'}\n\n"
+            f"Heuristic seed (starting reference, may have errors):\n{json.dumps(seed or existing_spec or {}, ensure_ascii=False)}\n\n"
+            f"Distilled page samples:\n{dom_context}"
+        )
+
     messages: list[dict[str, str]] = [
         {"role": "system", "content": SYSTEM_PROMPT},
-        {
-            "role": "user",
-            "content": (
-                f"Site name: {name}\n"
-                f"Base URL: {base_url}\n"
-                f"Spec ID (keep exact): {spec_id}\n"
-                f"Search keyword: {keyword or '(none)'}\n"
-                f"User instruction: {instruction or 'Generate accurate declarative SourceSpec v1 rules for all provided stages.'}\n\n"
-                f"Heuristic seed (starting reference, may have errors):\n{json.dumps(seed or existing_spec or {}, ensure_ascii=False)}\n\n"
-                f"Distilled page samples:\n{dom_context}"
-            ),
-        },
+        {"role": "user", "content": prompt_text},
     ]
 
     for r_idx in range(1, max(1, min(max_rounds, 5)) + 1):
@@ -577,8 +1047,7 @@ async def run_auto_generate_loop(
             )
             break
 
-        cand_raw = reply.get("spec") if isinstance(reply.get("spec"), dict) else reply
-        cand = _ensure_spec_id(cand_raw, spec_id, base_url, name)
+        cand = _merge_ai_reply(reply, best_spec, spec_id, base_url, name)
         ev = evaluate_spec(cand, stage_samples, keyword)
         rounds.append(
             {
@@ -676,8 +1145,7 @@ async def run_ai_repair(
     best_spec, best_eval = current_spec, current_eval
     for r_idx in range(1, max(1, min(max_rounds, 4)) + 1):
         reply = await ai_client.chat_json(messages)
-        cand_raw = reply.get("spec") if isinstance(reply.get("spec"), dict) else reply
-        cand = _ensure_spec_id(cand_raw, spec_id, base_url, name)
+        cand = _merge_ai_reply(reply, best_spec, spec_id, base_url, name)
         ev = evaluate_spec(cand, stage_samples, keyword)
         rounds.append(
             {
