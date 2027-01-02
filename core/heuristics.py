@@ -19,7 +19,7 @@ from core.css_subset import (
     origin_of,
     validate_css_selector,
 )
-from core.rule_engines import looks_like_json_document, parse_json_document
+from core.rule_engines import extract_rule_all_urls, looks_like_json_document, parse_html_lxml, parse_json_document
 from core.runner import PageSample, StageName, extract_toc_stop_urls, test_explore_list, test_stage
 from core.source_spec import Diagnostic, SourceSpec, validate_source
 
@@ -309,7 +309,13 @@ def _is_site_nav_or_social_link(title: str | None, url: str | None, page_url: st
     parsed = urlparse(url)
     if parsed.path in ("", "/"):
         return True
-    if any(seg in parsed.path.lower() for seg in ("/about", "/privacy", "/contact", "/login", "/register", "/bookcase")):
+    if re.search(r"/(?:about|privacy|contact|login|register|bookcase|author)(?:/|\.|$)", parsed.path, re.IGNORECASE):
+        return True
+    if re.search(r"/search(?:/|\?|\.|$)", parsed.path, re.IGNORECASE) or re.search(
+        r"(?:^|&)(?:searchkey|keyword|searchword)=",
+        parsed.query,
+        re.IGNORECASE,
+    ):
         return True
     return False
 
@@ -757,10 +763,25 @@ def _discover_search_list_selectors(soup: BeautifulSoup, *, allow_recommendation
                     discovered.append(cand)
         elif parent.name == "table":
             rows = parent.select("tr")
-            if len(rows) >= 2 and rows[0].find("a", href=True) is None and rows[1].find("a", href=True) is not None:
-                skip_cand = f"{parent_sel} tr:nth-child(n+2)"
-                if _is_valid_v1_selector(skip_cand) and skip_cand not in discovered:
-                    discovered.append(skip_cand)
+            tbody = parent.find("tbody")
+            if parent.find("thead") and tbody and any(r.find("a", href=True) for r in tbody.select("tr")):
+                tbody_cand = f"{parent_sel} tbody tr"
+                if _is_valid_v1_selector(tbody_cand) and tbody_cand not in discovered:
+                    discovered.append(tbody_cand)
+            if len(rows) >= 2 and (rows[0].find("a", href=True) is None or rows[0].find("th") is not None) and rows[1].find("a", href=True) is not None:
+                has_preceding_non_tr = any(
+                    isinstance(sib, Tag) and sib.name != "tr"
+                    for sib in rows[0].previous_siblings
+                )
+                first_skip = f"{parent_sel} tr:nth-of-type(n+2)" if has_preceding_non_tr else f"{parent_sel} tr:nth-child(n+2)"
+                second_skip = f"{parent_sel} tr:nth-child(n+2)" if has_preceding_non_tr else f"{parent_sel} tr:nth-of-type(n+2)"
+                for skip_cand in (first_skip, second_skip):
+                    if _is_valid_v1_selector(skip_cand) and skip_cand not in discovered:
+                        discovered.append(skip_cand)
+                if tbody and len(tbody.select("tr")) >= 2 and any(r.find("a", href=True) for r in tbody.select("tr")):
+                    tbody_cand = f"{parent_sel} tbody tr"
+                    if _is_valid_v1_selector(tbody_cand) and tbody_cand not in discovered:
+                        discovered.append(tbody_cand)
             elif rows and any(r.find("a", href=True) for r in rows):
                 cand = f"{parent_sel} tr"
                 if _is_valid_v1_selector(cand) and cand not in discovered:
@@ -803,6 +824,8 @@ def _search_field_candidates(first_item: Tag) -> list[tuple[dict[str, Any], dict
         "span.s3",
         "p.author_intro",
         "dd.info p:first-child span",
+        "td:nth-child(3) a",
+        "td:nth-child(3)",
         "td:nth-child(4)",
     ]
 
@@ -857,6 +880,7 @@ def _search_field_candidates(first_item: Tag) -> list[tuple[dict[str, Any], dict
         "h4 a",
         "dt a",
         "p.info_title a",
+        "td:nth-child(1) a",
         "td:nth-child(2) a",
         "a h2",
         "a h3",
@@ -890,6 +914,7 @@ def _search_field_candidates(first_item: Tag) -> list[tuple[dict[str, Any], dict
         "h4 a",
         "dt a",
         "p.info_title a",
+        "td:nth-child(1) a",
         "td:nth-child(2) a",
         "p:not(.author) > a[href]",
         "p > a[href]",
@@ -1010,6 +1035,10 @@ def _evaluate_search_candidate(
     if author_rule is not None and rows and rows[0].get("author"):
         score += 15.0
     if rows:
+        first_title_clean = str(rows[0].get("title") or "").strip()
+        if re.fullmatch(r"\d{1,4}", first_title_clean):
+            score -= 60.0
+            noise_signals.append("numeric_non_title")
         first_title_len = len(str(rows[0].get("title") or ""))
         if first_title_len > 90:
             score -= 90.0
@@ -1017,7 +1046,15 @@ def _evaluate_search_candidate(
             score -= 50.0
     if detail_page_url and rows and rows[0].get("bookUrl") == detail_page_url:
         score += 12.0
-    if len(rows) == 1 and valid_book_rows == 1 and res.ok:
+    is_giant_wrapper = len(items) == 1 and len(items[0].find_all("a", href=True)) >= 6
+    if is_giant_wrapper:
+        score -= 65.0
+        if ambiguous_cnt > 0:
+            score -= 30.0
+        noise_signals.append("giant_wrapper_container")
+    elif valid_book_rows >= 2:
+        score += min(18.0, valid_book_rows * 2.0)
+    elif len(rows) == 1 and valid_book_rows == 1 and res.ok:
         score += 8.0
     return score, stage_rule, res, noise_signals
 
@@ -1653,16 +1690,19 @@ def _discover_toc_candidates(soup: BeautifulSoup) -> tuple[list[tuple[str, bool]
         if _is_chrome_ancestor(box, allow_toc_nav=True) or _is_recommendation_container(box):
             continue
         box_sel = _tag_css_selector(box)
-        if not box_sel:
-            continue
         if box.name in ("ul", "ol"):
             links = box.select(":scope > li > a[href]") if hasattr(box, "select") else []
             if len(links) >= 2:
-                add(f"{box_sel} > li > a", False)
-                scoped = _scoped_toc_list_selector(soup, box, box_sel)
-                if scoped:
-                    add(f"{scoped} > li > a", False)
-        elif box.name == "div":
+                if box_sel:
+                    add(f"{box_sel} > li > a", False)
+                    scoped = _scoped_toc_list_selector(soup, box, box_sel)
+                    if scoped:
+                        add(f"{scoped} > li > a", False)
+                elif isinstance(box.parent, Tag) and not _is_chrome_ancestor(box.parent, allow_toc_nav=True) and not _is_recommendation_container(box.parent):
+                    parent_sel = _tag_css_selector(box.parent)
+                    if parent_sel:
+                        add(f"{parent_sel} > {box.name} > li > a", False)
+        elif box.name == "div" and box_sel:
             blob = _tag_attr_blob(box)
             if _TOC_NAV_RE.search(blob) or "list" in blob.lower() or "bookcont" in blob.lower():
                 if box.select("a[href]"):
@@ -2021,21 +2061,60 @@ def _suggest_toc_stage(
         best_rule = {**best_rule, "reverse": True}
         evidenced.add("reverse")
         rationale += " 检测到章节序号倒序，已自动建议 reverse=true。"
-    # A text-only pager must remain on the same catalog path.
+    # Support both query-based (?page=2) and path-based (/264/264420_2/, /index/235/2/, page_2.html) TOC pagers.
     if chapters and not existing_next_page_rule:
-        candidates = [{"selector": "a[rel='next'][href]"}]
+        candidates: list[dict[str, str]] = [{"selector": "a[rel='next'][href]"}]
         current = urlparse(sample.pageUrl)
+        cur_origin = f"{current.scheme.lower()}://{current.netloc.lower()}"
+        cur_stem = current.path.rstrip("/")
+        cur_parent = cur_stem.rsplit("/", 1)[0] if "/" in cur_stem else ""
+        first_ch_urls = {
+            str(ch.get("chapterUrl") or "").split("#")[0].rstrip("/")
+            for ch in chapters[:3]
+            if isinstance(ch, dict) and ch.get("chapterUrl")
+        }
         seen_labels: set[str] = set()
         for link in soup.select("a[href]"):
             label = link.get_text(strip=True)
-            if label not in ("下一页", "下一頁", "Next") or label in seen_labels:
+            if label not in ("下一页", "下页", "下一頁", "Next") or label in seen_labels:
                 continue
             try:
-                target = urlparse(urljoin(sample.pageUrl, str(link["href"])))
+                resolved = urldefrag(urljoin(sample.pageUrl, str(link["href"])))[0]
+                target = urlparse(resolved)
             except ValueError:
                 continue
-            if target.path == current.path and target.query and target.query != current.query:
+            tgt_origin = f"{target.scheme.lower()}://{target.netloc.lower()}"
+            if tgt_origin != cur_origin:
+                continue
+            if resolved.rstrip("/") in first_ch_urls:
+                continue
+            is_query_pager = target.path == current.path and bool(target.query) and target.query != current.query
+            is_path_pager = False
+            if target.path != current.path and re.search(
+                r"(?:_\d+/?$|/\d+/?$|_\d+\.html?$|/page_\d+\.html?$)",
+                target.path,
+                re.IGNORECASE,
+            ):
+                t_clean = target.path.rstrip("/")
+                if (cur_stem and (t_clean.startswith(cur_stem + "_") or t_clean.startswith(cur_stem + "/"))) or (
+                    cur_parent and t_clean.startswith(cur_parent + "/")
+                ):
+                    is_path_pager = True
+            if is_query_pager or is_path_pager:
                 seen_labels.add(label)
+                a_id = link.get("id")
+                if isinstance(a_id, str) and a_id.strip() and re.match(r"^[A-Za-z_][A-Za-z0-9_-]*$", a_id.strip()):
+                    id_sel = f"a#{a_id.strip()}"
+                    if _is_valid_v1_selector(id_sel) and len(soup.select(id_sel)) == 1:
+                        candidates.append({"selector": id_sel})
+                a_cls = link.get("class")
+                if isinstance(a_cls, list):
+                    for cls_name in a_cls:
+                        if isinstance(cls_name, str) and re.match(r"^[A-Za-z_][A-Za-z0-9_-]*$", cls_name):
+                            cls_sel = f"a.{cls_name}"
+                            if _is_valid_v1_selector(cls_sel) and len(soup.select(cls_sel)) == 1:
+                                candidates.append({"selector": cls_sel})
+                                break
                 candidates.append({
                     "selector": f"//a[@href][contains(text(),'{label}')]",
                     "ruleType": "xpath",
@@ -2071,6 +2150,7 @@ def _suggest_content_stage(
         ".chapter-content",
         "#booktxt",
         "#txt",
+        "#text",
         "#reader-content",
         "article.reader-body",
         "#content.showtxt",
@@ -2142,7 +2222,110 @@ def _suggest_content_stage(
             break
 
     if continuation_samples and not existing_pagination:
+        pages = [sample, *continuation_samples]
+        base_origin = origin_of(base_url) or origin_of(sample.pageUrl) or ""
         target_p2 = urldefrag(continuation_samples[0].pageUrl)[0]
+        p_soups: list[BeautifulSoup] = [soup] + [BeautifulSoup(pg.html, "lxml") for pg in continuation_samples]
+        p_lxmls: list[Any] = []
+
+        def _get_lxml(idx: int) -> Any:
+            if not p_lxmls:
+                for pg in pages:
+                    try:
+                        p_lxmls.append(parse_html_lxml(pg.html, max_nodes=MAX_DOM_NODES))
+                    except Exception:
+                        p_lxmls.append(None)
+            return p_lxmls[idx]
+
+        _first_path = urlparse(urldefrag(sample.pageUrl)[0]).path
+        _stem_m = re.match(r"^(.*?)(?:_\d+|-\d+)?(\.html?)$", _first_path, re.IGNORECASE)
+        _ch_stem = _stem_m.group(1) if _stem_m else ""
+        _ch_ext = _stem_m.group(2) if _stem_m else ""
+        _cont_suffix_re = re.compile(r"(?:_\d+\.html?|-\d+\.html?|[?&]page=\d+)$", re.IGNORECASE)
+
+        def _verify_pagination_rule(next_rule_dict: dict[str, Any]) -> tuple[bool, bool]:
+            rule_type = next_rule_dict.get("ruleType", "css_v1")
+            selector = next_rule_dict.get("selector")
+            if not isinstance(selector, str):
+                return False, False
+            probe_p = _build_probe_spec(
+                base_url=base_url,
+                content={"body": stage_dict["body"], "pagination": {"nextPageUrl": next_rule_dict, "maxPages": 20}},
+            )
+            if probe_p is None:
+                return False, False
+            for idx in range(len(pages) - 1):
+                root = p_soups[idx] if rule_type == "css_v1" else _get_lxml(idx)
+                if root is None:
+                    return False, False
+                urls, _raw_cnt, err_code, _err_msg = extract_rule_all_urls(
+                    root,
+                    rule_type=rule_type,
+                    scope="document",
+                    selector=selector,
+                    extract="attr",
+                    attr="href",
+                    base_page_url=pages[idx].pageUrl,
+                    allowed_origin=base_origin,
+                )
+                if err_code is not None:
+                    return False, False
+                expected = urldefrag(pages[idx + 1].pageUrl)[0]
+                norm_urls = list(dict.fromkeys(urldefrag(u)[0] for u in urls))
+                if len(norm_urls) != 1 or norm_urls[0] != expected:
+                    return False, False
+            # Verify tail page stops cleanly or only points to another same-chapter continuation page
+            last_idx = len(pages) - 1
+            last_root = p_soups[last_idx] if rule_type == "css_v1" else _get_lxml(last_idx)
+            if last_root is None:
+                return False, False
+            tail_urls, _t_raw, t_err, _t_msg = extract_rule_all_urls(
+                last_root,
+                rule_type=rule_type,
+                scope="document",
+                selector=selector,
+                extract="attr",
+                attr="href",
+                base_page_url=pages[last_idx].pageUrl,
+                allowed_origin=base_origin,
+            )
+            if t_err is not None:
+                return False, False
+            last_clean = urldefrag(pages[last_idx].pageUrl)[0]
+            norm_tail = list(dict.fromkeys(urldefrag(u)[0] for u in tail_urls))
+            if not norm_tail or (len(norm_tail) == 1 and norm_tail[0] == last_clean):
+                return True, True
+            if len(norm_tail) == 1:
+                tu = norm_tail[0]
+                if _cont_suffix_re.search(tu):
+                    tp = urlparse(tu)
+                    if (_ch_stem and tp.path.startswith((f"{_ch_stem}_", f"{_ch_stem}-")) and tp.path.lower().endswith(_ch_ext.lower())) or (
+                        tp.path == _first_path and re.search(r"[?&]page=\d+", tu, re.IGNORECASE)
+                    ):
+                        return True, False
+            return False, False
+
+        cand_next_rules: list[dict[str, Any]] = []
+        seen_keys: set[tuple[str, str]] = set()
+
+        def _add_next_rule(rule_type: str, selector: str) -> None:
+            key = (rule_type, selector)
+            if key in seen_keys:
+                return
+            if rule_type == "css_v1" and not _is_valid_v1_selector(selector):
+                return
+            seen_keys.add(key)
+            entry: dict[str, Any] = {
+                "selector": selector,
+                "extract": "attr",
+                "attr": "href",
+                "scope": "document",
+            }
+            if rule_type != "css_v1":
+                entry["ruleType"] = rule_type
+            cand_next_rules.append(entry)
+
+        _active_cls_tokens = ("curr", "current", "active", "on")
         for a_el in soup.select("a[href]"):
             raw_href = str(a_el.get("href") or "").strip()
             if not raw_href:
@@ -2153,55 +2336,56 @@ def _suggest_content_stage(
                 continue
             if resolved != target_p2:
                 continue
-            cand_sels: list[str] = []
+            markers = [m for m in ("_", "-", "page=") if m in raw_href or m in resolved]
             el_id = a_el.get("id")
             if isinstance(el_id, str) and el_id.strip():
-                cand_sels.append(f"a#{el_id.strip()}")
+                eid = el_id.strip()
+                for m in markers:
+                    _add_next_rule("css_v1", f"a#{eid}[href*='{m}']")
+                _add_next_rule("css_v1", f"a#{eid}")
             el_cls = a_el.get("class")
             if isinstance(el_cls, list) and el_cls:
-                cand_sels.append(f"a.{el_cls[0]}")
+                first_cls = str(el_cls[0]).strip()
+                if first_cls:
+                    for m in markers:
+                        _add_next_rule("css_v1", f"a.{first_cls}[href*='{m}']")
+                    _add_next_rule("css_v1", f"a.{first_cls}")
             if a_el.get("rel"):
-                cand_sels.append("a[rel='next']")
-            for sel in cand_sels:
-                if not _is_valid_v1_selector(sel):
-                    continue
-                if len(soup.select(sel)) == 1:
-                    stage_dict["pagination"] = {
-                        "nextPageUrl": {"selector": sel, "extract": "attr", "attr": "href", "scope": "document"},
-                        "maxPages": 20,
-                    }
-                    evidenced_fields.add("pagination")
-                    break
-            if "pagination" in stage_dict:
+                _add_next_rule("css_v1", "a[rel='next']")
+            # Active/current pager sibling XPath (e.g. <a class="curr">【1】</a> <a href="..._2.html">【2】</a>)
+            prev_a = a_el.find_previous_sibling("a")
+            if isinstance(prev_a, Tag):
+                for pcls in (prev_a.get("class") or []):
+                    pcls_s = str(pcls).strip()
+                    if pcls_s.lower() in _active_cls_tokens and re.match(r"^[A-Za-z_][A-Za-z0-9_-]*$", pcls_s):
+                        if "_" in raw_href:
+                            _add_next_rule("xpath", f"//a[contains(@class,'{pcls_s}')]/following-sibling::a[1][contains(@href,'_')]")
+                        if "-" in raw_href:
+                            _add_next_rule("xpath", f"//a[contains(@class,'{pcls_s}')]/following-sibling::a[1][contains(@href,'-')]")
+                        _add_next_rule("xpath", f"//a[contains(@class,'{pcls_s}')]/following-sibling::a[1]")
+
+        for xp_label in ("下一页", "下一頁", "下页"):
+            _add_next_rule("xpath", f"//a[@href][contains(text(),'{xp_label}')]")
+        for m in ("_", "-"):
+            _add_next_rule("xpath", f"//a[@href][contains(text(),'下一章')][contains(@href,'{m}')]")
+        _add_next_rule("xpath", "//a[@href][contains(text(),'下一章')]")
+
+        chosen_next: dict[str, Any] | None = None
+        fallback_truncated: dict[str, Any] | None = None
+        for nr in cand_next_rules:
+            valid_chain, clean_tail = _verify_pagination_rule(nr)
+            if not valid_chain:
+                continue
+            if clean_tail:
+                chosen_next = nr
                 break
-        if "pagination" not in stage_dict:
-            for xp_label in ("下一页", "下一頁", "下页", "下一章"):
-                xp_sel = f"//a[@href][contains(text(),'{xp_label}')]"
-                cand_rule = {
-                    "nextPageUrl": {
-                        "ruleType": "xpath",
-                        "selector": xp_sel,
-                        "extract": "attr",
-                        "attr": "href",
-                        "scope": "document",
-                    },
-                    "maxPages": 20,
-                }
-                probe_xp = _build_probe_spec(base_url=base_url, content={**stage_dict, "pagination": cand_rule})
-                if probe_xp is None:
-                    continue
-                xp_res = test_stage(probe_xp, "content", sample)
-                if xp_res.ok:
-                    matched_href = None
-                    for a_el in soup.select("a[href]"):
-                        if xp_label in a_el.get_text(" ", strip=True):
-                            matched_href = urldefrag(urljoin(sample.pageUrl, str(a_el["href"])))[0]
-                            if matched_href == target_p2:
-                                break
-                    if matched_href == target_p2:
-                        stage_dict["pagination"] = cand_rule
-                        evidenced_fields.add("pagination")
-                        break
+            if fallback_truncated is None:
+                fallback_truncated = nr
+        if chosen_next is None:
+            chosen_next = fallback_truncated
+        if chosen_next is not None:
+            stage_dict["pagination"] = {"nextPageUrl": chosen_next, "maxPages": 20}
+            evidenced_fields.add("pagination")
 
     probe = _build_probe_spec(base_url=base_url, content=stage_dict)
     res = test_stage(probe, "content", sample) if probe else None

@@ -37,6 +37,8 @@ const preScreen = computed<PreScreenInfo | null>(() => {
   const btype = src.bookSourceType;
   if (btype !== undefined && btype !== null && btype !== 0 && btype !== '0') {
     add('discourage', 'NON_NOVEL_SOURCE_TYPE', '非纯文本小说源（漫画/有声/文件下载），本工具仅支持小说文本书源。');
+  } else if (/(?:漫画|漫读|漫畫|comic|wnacg)/i.test(String(src.bookSourceName || ''))) {
+    add('caution', 'SUSPECTED_COMIC_BY_NAME', '书源名称疑似漫画源（但 bookSourceType 标为 0），本工具仅支持小说文本。');
   }
   const rawUrl = String(src.bookSourceUrl || '').split('#')[0].trim();
   if (!/^https?:\/\/[^/\s]+/i.test(rawUrl)) {
@@ -54,7 +56,7 @@ const preScreen = computed<PreScreenInfo | null>(() => {
   }
   const hasJs = /@js:|<js>|<\/js>|java\.ajax/i.test(blob);
   const urlBlob = `${rawUrl} ${src.searchUrl || ''}`;
-  if (hasJs && /(?:api-www\.|app-api\.|\/api\/)/i.test(urlBlob)) {
+  if (hasJs && /(?:api-www\.|app-api\.|minipapi\.|\/api\/)/i.test(urlBlob)) {
     add('discourage', 'PRIVATE_API_JS_SOURCE', '调用私有 App/JSON API 并依赖 JS，建议改找静态 HTML 镜像站。');
   } else if (hasJs) {
     add('caution', 'CONTAINS_JS_SCRIPTS', '含 @js:/<js>/java.ajax 脚本；建议直接用站点网址重新生成声明式规则。');

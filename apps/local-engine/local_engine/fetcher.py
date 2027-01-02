@@ -932,6 +932,12 @@ def _pick_first_url_from_stage(
     return (urls[0] if urls else None), None
 
 
+def _filter_toc_chapter_urls(urls: list[str]) -> list[str]:
+    """Exclude obvious non-chapter links (/author/, /sort/, /rank/, etc.) unless every item matches."""
+    filtered = [u for u in urls if not _NON_BOOK_PATH_SEG_RE.search(urlparse(u).path)]
+    return filtered if filtered else urls
+
+
 def _pick_first_urls_from_stage(
     spec: SourceSpec | None,
     stage: str,
@@ -950,7 +956,8 @@ def _pick_first_urls_from_stage(
                     u = res.extracted.get("tocUrl") or sample.pageUrl
                     return [str(u)] if u else []
                 if stage == "toc" and isinstance(res.extracted, list):
-                    return [str(it.get("chapterUrl")) for it in res.extracted[:2] if it.get("chapterUrl")]
+                    raw_urls = [str(it.get("chapterUrl")) for it in res.extracted if it.get("chapterUrl")]
+                    return _filter_toc_chapter_urls(raw_urls)[:2]
         except Exception:
             pass
 
@@ -971,7 +978,8 @@ def _pick_first_urls_from_stage(
                     u = res.extracted.get("tocUrl") or sample.pageUrl
                     return [str(u)] if u else []
                 if stage == "toc" and isinstance(res.extracted, list):
-                    return [str(it.get("chapterUrl")) for it in res.extracted[:2] if it.get("chapterUrl")]
+                    raw_urls = [str(it.get("chapterUrl")) for it in res.extracted if it.get("chapterUrl")]
+                    return _filter_toc_chapter_urls(raw_urls)[:2]
     except Exception:
         pass
     return []
@@ -979,9 +987,30 @@ def _pick_first_urls_from_stage(
 
 _SAME_CHAPTER_SUFFIX_RE = re.compile(r"(?:_\d+\.html?|-\d+\.html?|[?&]page=\d+)$", re.IGNORECASE)
 _CHAPTER_STEM_RE = re.compile(r"^(.*?)(?:_\d+|-\d+)?(\.html?)$", re.IGNORECASE)
+_ACTIVE_PAGER_CLASSES = frozenset({"curr", "current", "active", "on"})
 
 
-def _find_same_chapter_next_url(html: str, current_url: str, *, page_index: int) -> str | None:
+def _content_body_fingerprint(html: str) -> str:
+    """Return whitespace-normalized body text from the primary content container for duplicate-page checks."""
+    soup = BeautifulSoup(html, "lxml")
+    for tag in soup.find_all(["script", "style", "noscript"]):
+        tag.decompose()
+    for sel in ("#content", "#chapter-content", "#booktxt", "#txt", "#text", "article", ".read-content", ".content", "body"):
+        node = soup.select_one(sel)
+        if node is not None:
+            txt = re.sub(r"\s+", " ", node.get_text(" ", strip=True)).strip()
+            if txt:
+                return txt
+    return ""
+
+
+def _find_same_chapter_next_url(
+    html: str,
+    current_url: str,
+    *,
+    page_index: int,
+    visited_urls: set[str] | None = None,
+) -> str | None:
     """Fallback continuation matcher for both 1-based (_2.html) and 0-based (_1.html -> _2.html) suffixes."""
     cur_clean = current_url.split("#")[0]
     cur_parsed = urlparse(cur_clean)
@@ -990,17 +1019,23 @@ def _find_same_chapter_next_url(html: str, current_url: str, *, page_index: int)
     candidates_nums = (page_index + 1, page_index) if page_index >= 1 else (page_index + 1,)
 
     soup = BeautifulSoup(html, "lxml")
-    for a in soup.find_all("a", href=True):
-        href = str(a["href"]).strip()
-        if not href or href.startswith(("javascript:", "#")):
-            continue
-        target = urljoin(current_url, href).split("#")[0]
-        if target == cur_clean or not _SAME_CHAPTER_SUFFIX_RE.search(target):
-            continue
-        tp = urlparse(target)
-        if tp.scheme.lower() != cur_parsed.scheme.lower() or tp.netloc.lower() != cur_parsed.netloc.lower():
-            continue
-        for next_num in candidates_nums:
+    anchors = soup.find_all("a", href=True)
+    for next_num in candidates_nums:
+        for a in anchors:
+            cls_tokens = {str(c).lower() for c in (a.get("class") or [])}
+            if cls_tokens & _ACTIVE_PAGER_CLASSES:
+                continue
+            href = str(a["href"]).strip()
+            if not href or href.startswith(("javascript:", "#")):
+                continue
+            target = urljoin(current_url, href).split("#")[0]
+            if target == cur_clean or not _SAME_CHAPTER_SUFFIX_RE.search(target):
+                continue
+            if visited_urls and target in visited_urls:
+                continue
+            tp = urlparse(target)
+            if tp.scheme.lower() != cur_parsed.scheme.lower() or tp.netloc.lower() != cur_parsed.netloc.lower():
+                continue
             if cur_stem and (
                 tp.path == f"{cur_stem}_{next_num}{m_stem.group(2)}"
                 or tp.path == f"{cur_stem}-{next_num}{m_stem.group(2)}"
@@ -1323,18 +1358,28 @@ async def auto_crawl_stages(
                             notes.append(f"[{spa_c['code']}] {spa_c['message']}")
                     if content_fp is not None and follow_pagination and content_fp.sample_format == "html":
                         visited_content: set[str] = {content_fp.final_url.split("#")[0], content_fp.url.split("#")[0]}
+                        seen_body_fps: set[str] = set()
+                        init_fp_body = _content_body_fingerprint(content_fp.text)
+                        if len(init_fp_body) >= 80:
+                            seen_body_fps.add(init_fp_body)
                         cur_content_fp = content_fp
-                        for p_idx in range(1, 6):
+                        accepted_page_idx = 1
+                        for _attempt in range(6):
+                            if accepted_page_idx > 5:
+                                break
                             next_p = _find_next_page_link(
                                 cur_content_fp.text,
                                 cur_content_fp.final_url,
                                 keywords=("下一页", "下页", "下一頁", "下一章"),
                             )
+                            if next_p and next_p.split("#")[0] in visited_content:
+                                next_p = None
                             if not next_p:
                                 next_p = _find_same_chapter_next_url(
                                     cur_content_fp.text,
                                     cur_content_fp.final_url,
-                                    page_index=p_idx,
+                                    page_index=accepted_page_idx,
+                                    visited_urls=visited_content,
                                 )
                             if not next_p:
                                 break
@@ -1346,7 +1391,7 @@ async def auto_crawl_stages(
                                 "content",
                                 next_p,
                                 referer=cur_content_fp.final_url,
-                                page_index=p_idx,
+                                page_index=accepted_page_idx,
                             )
                             if nxt_fp is None or nxt_fp.sample_format != "html":
                                 break
@@ -1355,6 +1400,14 @@ async def auto_crawl_stages(
                                 captured.pop()
                                 break
                             visited_content.add(nxt_final_clean)
+                            nxt_body_fp = _content_body_fingerprint(nxt_fp.text)
+                            if len(nxt_body_fp) >= 80 and nxt_body_fp in seen_body_fps:
+                                captured.pop()
+                                notes.append(f"Skipped duplicate chapter continuation alias: {nxt_fp.final_url}")
+                                continue
+                            if len(nxt_body_fp) >= 80:
+                                seen_body_fps.add(nxt_body_fp)
+                            accepted_page_idx += 1
                             cur_content_fp = nxt_fp
                 else:
                     notes.append("TOC fetched, but could not automatically pick a chapterUrl.")

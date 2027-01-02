@@ -43,7 +43,8 @@ class LegadoImportDiagnostic(BaseModel):
 
 
 _CRYPTO_MARKER_RE = re.compile(r"\b(?:privPkcs8|CryptoJS|AES|decrypt|PKCS\d*|RSA)\b", re.IGNORECASE)
-_PRIVATE_API_RE = re.compile(r"(?:api-www\.|app-api\.|/api/)", re.IGNORECASE)
+_PRIVATE_API_RE = re.compile(r"(?:api-www\.|app-api\.|minipapi\.|/api/)", re.IGNORECASE)
+_COMIC_NAME_RE = re.compile(r"(?:漫画|漫读|漫畫|comic|wnacg)", re.IGNORECASE)
 
 
 def screen_legado_source(src: dict[str, Any]) -> tuple[Literal["ok", "caution", "discourage"], list[dict[str, str]]]:
@@ -65,6 +66,12 @@ def screen_legado_source(src: dict[str, Any]) -> tuple[Literal["ok", "caution", 
             "discourage",
             "NON_NOVEL_SOURCE_TYPE",
             "非纯文本小说源（漫画/有声/文件下载），BookSource Studio 仅面向小说文本书源。",
+        )
+    elif _COMIC_NAME_RE.search(str(src.get("bookSourceName") or "")):
+        _add(
+            "caution",
+            "SUSPECTED_COMIC_BY_NAME",
+            "书源名称疑似漫画源（但 bookSourceType 标为 0），本工具仅支持小说文本。",
         )
 
     raw_url = str(src.get("bookSourceUrl") or "").split("#")[0].strip()

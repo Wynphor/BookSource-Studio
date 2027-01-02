@@ -364,10 +364,19 @@ def evaluate_spec(
                 raw_body = sr.extracted.get("body")
                 if isinstance(raw_body, str):
                     content_body_text = raw_body
+            preview: Any = None
+            if isinstance(sr.extracted, list):
+                preview = {"count": len(sr.extracted), "sample": sr.extracted[:3]}
+            elif isinstance(sr.extracted, dict):
+                preview = {
+                    k: (v[:160] + "..." if isinstance(v, str) and len(v) > 160 else v)
+                    for k, v in sr.extracted.items()
+                }
             stage_summaries[st] = {
                 "ok": sr.ok,
                 "matchCount": sr.matchCount,
                 "diagnostics": [d.model_dump(mode="json") for d in sr.diagnostics],
+                "preview": preview,
             }
 
     explore_res = None
@@ -492,7 +501,10 @@ def evaluate_spec(
                 continue
             r_url = str(row.get("bookUrl") or "").split("#")[0].rstrip("/")
             r_title = str(row.get("title") or "").strip()
-            if (not r_url) or r_url == base_root_norm or r_url in explore_cat_norms or r_title in nav_titles:
+            is_search_self_loop = st_check == "search" and bool(
+                re.search(r"/search(?:/|\?|\.|$)|[?&](?:searchkey|keyword|searchword)=", r_url, re.IGNORECASE)
+            )
+            if (not r_url) or r_url == base_root_norm or r_url in explore_cat_norms or r_title in nav_titles or is_search_self_loop:
                 home_or_cat_hits += 1
             if detail_skel and detail_skel != "/" and r_url and book_url_skeleton(r_url) == detail_skel:
                 skel_matches += 1
@@ -524,6 +536,49 @@ def evaluate_spec(
             )
             break
 
+    has_giant_search_wrapper = False
+    search_info = stage_summaries.get("search") or {}
+    if "search" in primary_map and int(search_info.get("matchCount") or 0) == 1:
+        for d in search_info.get("diagnostics") or []:
+            if (
+                d.get("code") == "AMBIGUOUS_MATCH"
+                and d.get("fieldPath") in ("search.bookUrl", "search.title")
+            ):
+                m_nodes = re.search(r"matched (\d+) nodes", str(d.get("message") or ""))
+                if m_nodes and int(m_nodes.group(1)) >= 5:
+                    has_giant_search_wrapper = True
+                    node_cnt = int(m_nodes.group(1))
+                    if url_consistency_ok:
+                        url_consistency_ok = False
+                        url_consistency_detail = f"search 仅命中 1 个大容器却包含 {node_cnt} 个书目节点"
+                    quality_warnings.append(
+                        {
+                            "code": "SEARCH_GIANT_WRAPPER_UNSAFE",
+                            "severity": "error",
+                            "fieldPath": "search.listSelector",
+                            "message": (
+                                f"search.listSelector 仅命中 1 个外层容器，但内部 {d.get('fieldPath')} 匹配到 {node_cnt} 个节点，"
+                                "疑似选中了整页包装层而非重复的书目行。"
+                            ),
+                        }
+                    )
+                    break
+
+    has_body_fallback = (
+        "content" in primary_map
+        and spec.content.body.effective_rule_type() == "css_v1"
+        and (spec.content.body.selector or "").strip().lower() == "body"
+    )
+    if has_body_fallback:
+        quality_warnings.append(
+            {
+                "code": "CONTENT_BODY_FALLBACK_UNSAFE",
+                "severity": "error",
+                "fieldPath": "content.body",
+                "message": "正文规则回退为整页 'body'，会混入导航栏与页脚噪声，请指定独立正文容器。",
+            }
+        )
+
     chain_ok = bool(chain_res.ok) if chain_res is not None else (passed_stages == len(primary_map) and len(primary_map) > 0)
     overall_ok = (
         val.valid
@@ -532,6 +587,8 @@ def evaluate_spec(
         and explore_ok
         and (not content_obfuscated)
         and (not has_hardcoded_toc)
+        and (not has_body_fallback)
+        and (not has_giant_search_wrapper)
         and url_consistency_ok
     )
 
@@ -547,6 +604,7 @@ def evaluate_spec(
         - len(adapter_errors) * 10
         - (120 if content_obfuscated else 0)
         - (100 if has_hardcoded_toc else 0)
+        - (80 if has_body_fallback else 0)
         - (100 if not url_consistency_ok else 0)
         - (20 if missing_entry else 0),
     )
@@ -578,6 +636,12 @@ def evaluate_spec(
                 "label": "目录链接无单书硬编码",
                 "ok": not has_hardcoded_toc,
                 "detail": "通用选择器" if not has_hardcoded_toc else "硬编码单书 href",
+            },
+            {
+                "id": "content_container",
+                "label": "正文独立容器",
+                "ok": not has_body_fallback,
+                "detail": "独立容器" if not has_body_fallback else "回退为整页 body",
             },
             {
                 "id": "url_consistency",
@@ -631,6 +695,16 @@ def evaluate_spec(
     }
 
     checklist: list[dict[str, Any]] = [search_item, exp_item, title_item, cover_item, wm_item]
+    if "toc" in primary_map:
+        toc_cnt = int((stage_summaries.get("toc") or {}).get("matchCount") or 0)
+        if toc_cnt <= 1:
+            checklist.append(
+                {"id": "toc_depth", "label": "目录章节数", "status": "warn", "detail": f"仅提取到 {toc_cnt} 章，请核对 toc.listSelector"}
+            )
+        else:
+            checklist.append(
+                {"id": "toc_depth", "label": "目录章节数", "status": "pass", "detail": f"{toc_cnt} 章"}
+            )
 
     return {
         "ok": overall_ok,

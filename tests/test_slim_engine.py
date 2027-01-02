@@ -1405,7 +1405,8 @@ def test_evaluate_spec_blocks_explore_nav_pollution_and_exposes_gates_checklist(
     assert "BOOK_URL_SEMANTIC_MISMATCH" in [w["code"] for w in ev["qualityWarnings"]]
     gate_map = {g["id"]: g["ok"] for g in ev["gates"]}
     assert gate_map["url_consistency"] is False
-    assert len(ev["checklist"]) == 5
+    assert len(ev["checklist"]) == 6
+    assert any(c["id"] == "toc_depth" and c["status"] == "warn" for c in ev["checklist"])
 
     # Now verify suggest_explore_stage rejects the nav bar and picks ul.grid > li with clean h3 title!
     exp_rule, _ = suggest_explore_stage(
@@ -1718,6 +1719,368 @@ def test_legado_import_screens_crypto_comic_login_and_aggregator_sources() -> No
         "ruleContent": {"content": "#content@text"},
     })
     assert v == "ok" and adv == []
+
+
+def test_toc_heuristics_infers_path_based_next_page_url() -> None:
+    from core.heuristics import suggest_rules
+
+    # 1. /264/264420/ -> /264/264420_2/ (琦书屋 style)
+    html1 = (
+        '<ul class="chapters">'
+        '<li><a href="/264/264420/1.html">第1章</a></li>'
+        '<li><a href="/264/264420/2.html">第2章</a></li>'
+        '<li><a href="/264/264420/3.html">第3章</a></li>'
+        '</ul>'
+        '<div class="page"><a href="/264/264420_2/">下一页</a></div>'
+    )
+    sug1 = suggest_rules("toc", PageSample(stage="toc", pageUrl="https://www.7shuwu.org/264/264420/", html=html1), base_url="https://www.7shuwu.org")
+    assert "nextPageUrl" in sug1.stage_rule
+
+    # 2. /index/235/ -> /index/235/2/ (迷弟小说 style)
+    html2 = (
+        '<ol class="BCsectionTwo-top">'
+        '<li><a href="/book/235/1.html">第1章</a></li>'
+        '<li><a href="/book/235/2.html">第2章</a></li>'
+        '<li><a href="/book/235/3.html">第3章</a></li>'
+        '</ol>'
+        '<div class="CGsectionTwo-right-bottom-btn"><a class="index-container-btn" href="/index/235/2/">下一页</a></div>'
+    )
+    sug2 = suggest_rules("toc", PageSample(stage="toc", pageUrl="https://67md.com/index/235/", html=html2), base_url="https://67md.com")
+    assert "nextPageUrl" in sug2.stage_rule
+
+
+def test_search_heuristics_rejects_giant_wrapper_and_search_self_loop_and_body_fallback_gate() -> None:
+    from core.heuristics import suggest_rules
+
+    base = "https://anti.example.test"
+    # 1. table.grid with <th> header + repeating <td> rows must beat single giant #navList wrapper
+    search_html = (
+        '<div id="navList">'
+        '<a href="/sort/1">玄幻</a><a href="/sort/2">都市</a><a href="/sort/3">仙侠</a>'
+        '<a href="/sort/4">历史</a><a href="/sort/5">科幻</a><a href="/sort/6">武侠</a>'
+        '<a href="/sort/7">言情</a>'
+        '</div>'
+        '<table class="grid">'
+        '<tr><th><a href="/sort/all">分类</a></th><th>书名</th><th>作者</th></tr>'
+        '<tr><td>玄幻</td><td><a href="/book/101/">神级系统</a></td><td>甲</td></tr>'
+        '<tr><td>都市</td><td><a href="/book/102/">都市战神</a></td><td>乙</td></tr>'
+        '<tr><td>仙侠</td><td><a href="/book/103/">大道朝天</a></td><td>丙</td></tr>'
+        '</table>'
+    )
+    sug = suggest_rules(
+        "search",
+        PageSample(stage="search", pageUrl=f"{base}/search?q=%E7%A5%9E", html=search_html),
+        base_url=base,
+    )
+    assert sug.stage_rule["listSelector"] == "table.grid tr:nth-child(n+2)"
+
+    # 2. Search self-loop (/search/?searchkey=...) must fail url_consistency hard gate
+    prose = "这是一段足够长的正常中文小说正文内容，适合手机端 Legado 直接阅读测试。" * 4
+    self_loop_spec = {
+        "schemaVersion": 1,
+        "id": "ffffffff-1111-4222-8333-444444444444",
+        "kind": "novel",
+        "name": "自循环搜索测试",
+        "baseUrl": base,
+        "search": {
+            "method": "GET",
+            "charset": "utf-8",
+            "urlTemplate": f"{base}/search/?searchkey={{keyword}}",
+            "listSelector": "div.searchhot a",
+            "title": {"extract": "text", "scope": "self"},
+            "bookUrl": {"extract": "attr", "attr": "href", "scope": "self"},
+        },
+        "detail": {"title": {"selector": "h1", "extract": "text", "scope": "document"}},
+        "toc": {
+            "listSelector": "#toc a",
+            "title": {"extract": "text", "scope": "self"},
+            "chapterUrl": {"extract": "attr", "attr": "href", "scope": "self"},
+        },
+        "content": {"body": {"selector": "body", "extract": "text", "scope": "document"}},
+    }
+    ev = evaluate_spec(
+        self_loop_spec,
+        {
+            "search": [
+                PageSample(
+                    stage="search",
+                    pageUrl=f"{base}/search/?searchkey=%E9%83%BD%E5%B8%82",
+                    html='<div class="searchhot"><a href="/search/?searchkey=重生">重生</a><a href="/search/?searchkey=系统">系统</a></div>',
+                )
+            ],
+            "content": [
+                PageSample(
+                    stage="content",
+                    pageUrl=f"{base}/ch/1",
+                    html=f"<html><body>{prose}</body></html>",
+                )
+            ],
+        },
+        "都市",
+    )
+    assert ev["ok"] is False
+    qw_codes = [w["code"] for w in ev["qualityWarnings"]]
+    assert "BOOK_URL_SEMANTIC_MISMATCH" in qw_codes
+    assert "CONTENT_BODY_FALLBACK_UNSAFE" in qw_codes
+    gate_map = {g["id"]: g["ok"] for g in ev["gates"]}
+    assert gate_map["url_consistency"] is False
+    assert gate_map["content_container"] is False
+
+
+def test_legado_screen_catches_minipapi_and_mislabeled_comic_name() -> None:
+    from core.legado_import import screen_legado_source
+
+    v1, adv1 = screen_legado_source({
+        "bookSourceName": "SF轻小说迷你API",
+        "bookSourceUrl": "https://minipapi.sfacg.com",
+        "ruleContent": {"content": "@js:JSON.parse(result)"},
+    })
+    assert v1 == "discourage"
+    assert "PRIVATE_API_JS_SOURCE" in [a["code"] for a in adv1]
+
+    v2, adv2 = screen_legado_source({
+        "bookSourceName": "紳士漫畫",
+        "bookSourceUrl": "https://wnacg.example.test",
+        "bookSourceType": 0,
+        "ruleContent": {"content": "#content@text"},
+    })
+    assert v2 == "caution"
+    assert "SUSPECTED_COMIC_BY_NAME" in [a["code"] for a in adv2]
+
+
+def test_continuation_skips_curr_alias_and_infers_sibling_xpath() -> None:
+    from core.heuristics import suggest_full_spec
+    from core.runner import test_book_chain_by_stage
+    from core.source_spec import validate_source
+    from local_engine.fetcher import _content_body_fingerprint, _find_same_chapter_next_url
+
+    base = "https://www.7shuwu.org"
+    book_url = f"{base}/book/264420/"
+    p0_url = f"{base}/264/264420/23553863.html"
+    p2_url = f"{base}/264/264420/23553863_2.html"
+    p3_url = f"{base}/264/264420/23553863_3.html"
+    body1 = "第一页正文内容非常丰富，用于验证章节分页别名去重以及兄弟节点 XPath 推导。" * 5
+    body2 = "第二页正文内容继续展开情节，完全不同于第一页内容以便合并检测通过。" * 5
+    body3 = "第三页正文内容顺利收尾，尾页之后不应再继续抓取目录或下一章。" * 5
+
+    detail_html = "<h1>测试书</h1>"
+    toc_html = f'<ul class="chapters"><li><a href="{p0_url}">第一章</a></li></ul>'
+    p0_html = (
+        f'<h1>第一章</h1><div id="content">{body1}</div>'
+        '<div class="page">'
+        '<a class="curr" href="23553863_1.html">【1】</a>'
+        '<a href="23553863_2.html">【2】</a>'
+        '<a href="23553863_3.html">【3】</a>'
+        '<a href="/264/264420/23553864.html">下一章</a>'
+        '</div>'
+    )
+    p2_html = (
+        f'<h1>第一章</h1><div id="content">{body2}</div>'
+        '<div class="page">'
+        '<a href="23553863_1.html">【1】</a>'
+        '<a class="curr" href="23553863_2.html">【2】</a>'
+        '<a href="23553863_3.html">【3】</a>'
+        '<a href="/264/264420/23553864.html">下一章</a>'
+        '</div>'
+    )
+    p3_html = (
+        f'<h1>第一章</h1><div id="content">{body3}</div>'
+        '<div class="page">'
+        '<a href="23553863_1.html">【1】</a>'
+        '<a href="23553863_2.html">【2】</a>'
+        '<a class="curr" href="23553863_3.html">【3】</a>'
+        '<a href="/264/264420/23553864.html">下一章</a>'
+        '</div>'
+    )
+    assert _find_same_chapter_next_url(p0_html, p0_url, page_index=1) == p2_url
+    assert _find_same_chapter_next_url(p2_html, p2_url, page_index=2, visited_urls={p0_url}) == p3_url
+    assert _content_body_fingerprint(p0_html) == _content_body_fingerprint(p0_html.replace("<h1>第一章</h1>", ""))
+
+    stage_samples = {
+        "detail": PageSample(stage="detail", pageUrl=book_url, html=detail_html),
+        "toc": PageSample(stage="toc", pageUrl=book_url, html=toc_html),
+        "content": PageSample(stage="content", pageUrl=p0_url, html=p0_html),
+    }
+    cont = [
+        PageSample(stage="content", pageUrl=p2_url, html=p2_html),
+        PageSample(stage="content", pageUrl=p3_url, html=p3_html),
+    ]
+    out = suggest_full_spec(
+        stage_samples,
+        base_url=base,
+        name="琦书屋测试",
+        spec_id="11111111-2222-4333-8444-555555555555",
+        content_continuation_samples=cont,
+    )
+    assert out["schemaValid"] is True
+    next_rule = out["candidateSpec"]["content"]["pagination"]["nextPageUrl"]
+    assert next_rule["ruleType"] == "xpath"
+    assert "curr" in next_rule["selector"]
+
+    val = validate_source(out["candidateSpec"])
+    assert val.valid and val.spec is not None
+    chain = test_book_chain_by_stage(val.spec, stage_samples, book_url, content_continuation_samples=cont)
+    assert not [d for d in chain.diagnostics if d.severity == "error"]
+    merged = chain.stages["content"].extracted["body"]
+    assert "第一页" in merged and "第二页" in merged and "第三页" in merged
+
+
+def test_content_pagination_rejects_bleeding_next1_and_narrows_with_href_underscore() -> None:
+    from core.heuristics import suggest_full_spec
+    from core.runner import test_book_chain_by_stage
+    from core.source_spec import validate_source
+
+    base = "https://www.aishuw.com"
+    book_url = f"{base}/96/96007/"
+    p0_url = f"{base}/96/96007/2956.html"
+    p2_url = f"{base}/96/96007/2956_2.html"
+    p3_url = f"{base}/96/96007/2956_3.html"
+    body1 = "爱书网第一章第一页正文内容，足够长以通过启发式检测和防重复验证。" * 5
+    body2 = "爱书网第一章第二页正文内容，与第一页完全不同以便确认翻页正常。" * 5
+    body3 = "爱书网第一章第三页尾页正文内容，此处 next1 会错误指向目录页。" * 5
+
+    detail_html = "<h1>爱书网测试书</h1>"
+    toc_html = f'<div class="book_list"><a href="{p0_url}">第一章</a></div>'
+    p0_html = f'<article>{body1}</article><a id="next1" href="/96/96007/2956_2.html">下一章</a>'
+    p2_html = f'<article>{body2}</article><a id="next1" href="/96/96007/2956_3.html">下一章</a>'
+    p3_html = f'<article>{body3}</article><a id="next1" href="/96/96007/">下一章</a>'
+
+    stage_samples = {
+        "detail": PageSample(stage="detail", pageUrl=book_url, html=detail_html),
+        "toc": PageSample(stage="toc", pageUrl=book_url, html=toc_html),
+        "content": PageSample(stage="content", pageUrl=p0_url, html=p0_html),
+    }
+    cont = [
+        PageSample(stage="content", pageUrl=p2_url, html=p2_html),
+        PageSample(stage="content", pageUrl=p3_url, html=p3_html),
+    ]
+    out = suggest_full_spec(
+        stage_samples,
+        base_url=base,
+        name="爱书网测试",
+        spec_id="11111111-2222-4333-8444-666666666666",
+        content_continuation_samples=cont,
+    )
+    assert out["schemaValid"] is True
+    next_rule = out["candidateSpec"]["content"]["pagination"]["nextPageUrl"]
+    assert next_rule["selector"] == "a#next1[href*='_']"
+
+    val = validate_source(out["candidateSpec"])
+    assert val.valid and val.spec is not None
+    chain = test_book_chain_by_stage(val.spec, stage_samples, book_url, content_continuation_samples=cont)
+    assert not [d for d in chain.diagnostics if d.severity == "error"]
+    merged = chain.stages["content"].extracted["body"]
+    assert "第一页" in merged and "第二页" in merged and "第三页" in merged
+
+
+def test_table_grid_col1_search_classless_ul_toc_and_author_link_filter() -> None:
+    from core.heuristics import _is_site_nav_or_social_link, suggest_rules
+    from local_engine.fetcher import _filter_toc_chapter_urls
+
+    base = "https://www.kxdu.net"
+    assert _is_site_nav_or_social_link("作者名", f"{base}/author/abc.html", f"{base}/book/163/", base) is True
+    assert _filter_toc_chapter_urls([f"{base}/author/abc.html", f"{base}/reader/163/1.html"]) == [f"{base}/reader/163/1.html"]
+
+    search_html = (
+        '<div id="navList">'
+        '<a href="/list/1.html">玄幻</a><a href="/list/2.html">都市</a><a href="/list/3.html">仙侠</a>'
+        '<a href="/list/4.html">历史</a><a href="/list/5.html">科幻</a><a href="/list/6.html">武侠</a>'
+        '<a href="/list/7.html">言情</a>'
+        '</div>'
+        '<table class="grid">'
+        '<tr><th>文章名称</th><th>最新章节</th><th>作者</th><th>字数</th></tr>'
+        '<tr><td><a href="/book/163/">都市灵异事件辑</a></td><td><a href="/reader/163/9.html">第9章</a></td><td><a href="/author/a.html">情无恋</a></td><td>10万</td></tr>'
+        '<tr><td><a href="/book/164/">都市战神归来</a></td><td><a href="/reader/164/8.html">第8章</a></td><td><a href="/author/b.html">张三</a></td><td>20万</td></tr>'
+        '<tr><td><a href="/book/165/">都市医仙</a></td><td><a href="/reader/165/7.html">第7章</a></td><td><a href="/author/c.html">李四</a></td><td>30万</td></tr>'
+        '</table>'
+    )
+    sug_s = suggest_rules(
+        "search",
+        PageSample(stage="search", pageUrl=f"{base}/search/?key=%E9%83%BD%E5%B8%82", html=search_html),
+        base_url=base,
+    )
+    assert sug_s.stage_rule["listSelector"] == "table.grid tr:nth-child(n+2)"
+    assert sug_s.stage_rule["title"]["selector"] == "td:nth-child(1) a"
+    assert sug_s.stage_rule["bookUrl"]["selector"] == "td:nth-child(1) a"
+    assert sug_s.stage_rule["author"]["selector"] in ("td:nth-child(3) a", "td:nth-child(3)")
+
+    toc_html = (
+        '<dl class="bookso"><dd><a href="/author/a.html">情无恋</a></dd></dl>'
+        '<div class="chapterNum">'
+        '<ul>'
+        '<li><a href="/reader/163/1.html">第1章 初遇</a></li>'
+        '<li><a href="/reader/163/2.html">第2章 觉醒</a></li>'
+        '<li><a href="/reader/163/3.html">第3章 试炼</a></li>'
+        '<li><a href="/reader/163/4.html">第4章 突破</a></li>'
+        '</ul>'
+        '</div>'
+    )
+    sug_t = suggest_rules(
+        "toc",
+        PageSample(stage="toc", pageUrl=f"{base}/book/163/", html=toc_html),
+        base_url=base,
+    )
+    assert sug_t.stage_rule["listSelector"] == "div.chapterNum > ul > li > a"
+
+
+def test_table_grid_with_caption_uses_nth_of_type_and_blocks_giant_wrapper_false_green() -> None:
+    from core.heuristics import suggest_rules
+
+    base = "https://www.kxdu.net"
+    rows_html = "".join(
+        f'<tr><td><a href="/book/{160 + i}/">都市小说{i}</a></td>'
+        f'<td><a href="/reader/{160 + i}/1.html">第1章</a></td>'
+        f'<td><a href="/author/a{i}.html">作者{i}</a></td><td>10万</td></tr>'
+        for i in range(6)
+    )
+    search_html = (
+        '<div id="navList">'
+        '<strong>1</strong>'
+        '<table class="grid">'
+        '<caption>搜索结果</caption>'
+        '<tr><th>文章名称</th><th>最新章节</th><th>作者</th><th>字数</th></tr>'
+        f'{rows_html}'
+        '</table>'
+        '</div>'
+    )
+    sample = PageSample(stage="search", pageUrl=f"{base}/search/?key=%E9%83%BD%E5%B8%82", html=search_html)
+    sug = suggest_rules("search", sample, base_url=base)
+    assert sug.stage_rule["listSelector"] == "table.grid tr:nth-of-type(n+2)"
+    assert sug.stage_rule["title"]["selector"] == "td:nth-child(1) a"
+    assert sug.stage_rule["bookUrl"]["selector"] == "td:nth-child(1) a"
+    assert sug.stage_rule["author"]["selector"] == "td:nth-child(3) a"
+
+    # evaluate_spec must reject a single outer #navList wrapper matching 6 inner book rows
+    giant_spec = {
+        "schemaVersion": 1,
+        "id": "aaaaaaaa-1111-4222-8333-999999999999",
+        "kind": "novel",
+        "name": "外层大容器拦截测试",
+        "baseUrl": base,
+        "search": {
+            "method": "GET",
+            "charset": "utf-8",
+            "urlTemplate": f"{base}/search/?key={{keyword}}",
+            "listSelector": "#navList",
+            "title": {"selector": "strong", "extract": "text", "scope": "item"},
+            "bookUrl": {"selector": "td:nth-child(1) a", "extract": "attr", "attr": "href", "scope": "item"},
+        },
+        "detail": {"title": {"selector": "h1", "extract": "text", "scope": "document"}},
+        "toc": {
+            "listSelector": "#toc a",
+            "title": {"extract": "text", "scope": "self"},
+            "chapterUrl": {"extract": "attr", "attr": "href", "scope": "self"},
+        },
+        "content": {"body": {"selector": "#content", "extract": "text", "scope": "document"}},
+    }
+    ev = evaluate_spec(giant_spec, {"search": [sample]}, "都市")
+    assert ev["ok"] is False
+    qw_codes = [w["code"] for w in ev["qualityWarnings"]]
+    assert "SEARCH_GIANT_WRAPPER_UNSAFE" in qw_codes
+    gate_map = {g["id"]: g["ok"] for g in ev["gates"]}
+    assert gate_map["url_consistency"] is False
+
+
 
 
 
